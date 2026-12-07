@@ -258,6 +258,53 @@ class BenchmarkTests(unittest.TestCase):
             self.assertIn(label, page)
         self.assertIn('N/A', page)
 
+    def test_directory_inventory_deduplicates_collection_and_tracks_incomplete_runs(self):
+        from .directory import inventory
+        (self.root/'all_instance/3dgs_ply').mkdir(parents=True)
+        first=self.root/'object-a/001/final'
+        first.mkdir(parents=True)
+        (first/'asset.glb').touch()
+        second=self.root/'object-a/002'
+        second.mkdir()
+        (second/'run.json').write_text('{}')
+        unfinished=self.root/'object-b/001'
+        unfinished.mkdir(parents=True)
+        (unfinished/'run.json').write_text('{}')
+        rows=inventory(self.root)
+        self.assertEqual(len(rows),2)
+        self.assertEqual(Path(rows[0]['run']).name,'001')
+        self.assertEqual(rows[0]['newer_incomplete_runs'],[str(second)])
+        self.assertEqual(rows[1]['status'],'no_final_asset')
+
+    def test_directory_selected_reference_report_preserves_rejected_condition_evidence(self):
+        from .directory import selected_reference_report
+        view,path=self.fixture()
+        first=evaluate_view(view,path,{})
+        first['split']='reference'
+        second=dict(first,index=1,mask_iou=.2)
+        report=dict(protocol='test',input_profile='cropped',input_provenance={},camera_status='approximate',
+                    acceptance={},limitations=[],summary=summarize([first,second]),per_view=[first,second])
+        write_report(self.root,report)
+        selected,rows=selected_reference_report(self.root,report,[0])
+        self.assertEqual(selected['summary']['reference']['views'],1)
+        self.assertEqual(selected['summary']['reference']['metrics']['mask_iou']['mean'],1)
+        self.assertEqual(len(json.loads((self.root/'all_conditions.json').read_text())['per_view']),2)
+        self.assertEqual(len(json.loads((self.root/'report.json').read_text())['per_view']),1)
+
+    def test_legacy_diagnostic_rejects_changed_retained_mask_before_rendering(self):
+        from .directory import legacy_evaluate
+        camera=dict(self.camera, object_lwh=[1,1,1],normalized_cam_positions=[[1,0,0]],
+                    cam_dists=[2],cam_fovs=[40])
+        (self.root/'camera.json').write_text(json.dumps(camera))
+        run=self.root/'legacy/001'
+        ref=run/'output/reference'
+        ref.mkdir(parents=True)
+        Image.fromarray(self.rgb).save(ref/'rgb.png')
+        Image.new('L',(128,96),0).save(ref/'mask.png')
+        (run/'run.json').write_text(json.dumps(dict(camera,source=str(self.root))))
+        with self.assertRaisesRegex(ValueError,'reference is missing or differs'):
+            legacy_evaluate(run,self.root/'eval',self.root,self.root,None,'unused','unused')
+
     def test_batch_preserves_failure_and_continues_to_next_asset(self):
         from .__main__ import main
         output = self.root/'batch'

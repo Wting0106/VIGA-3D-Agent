@@ -211,3 +211,22 @@ blender -b --factory-startup --python-exit-code 1 -P projects/gwm_benchmark/gaus
 单元回归覆盖坐标变换、鱼眼射线、输入拒绝、漏部件、漂浮物、遮挡排除及无测试图语义；
 另覆盖两种建模来源匹配、相机／RGB／Mask 版本误用、参与生成视角误标为测试图的拒绝；
 Blender 回归独立检查 12 个非方形／非居中／旋转相机投影，Gaussian 回归验证实际光栅器半像素约定。
+
+## 评测整个 VIGA 成品目录
+
+```bash
+.venv-benchmark/bin/python -m projects.gwm_benchmark.directory \
+  --root /path/to/results/viga --output /path/to/results/benchmark/viga-reference-001 \
+  --spirula-path /parent/of/spirula_render --include-legacy-diagnostics
+```
+
+每实例只取最新已有成品，不重复统计 `all_instance` 集合副本；未完成运行、缺相机／Mask、
+失败实例均保留在 inventory 和 summary 中。输出 `index.html`、`summary.csv/json` 及逐实例报告。
+来源完整的新资产只汇总 `source.selected_views`；未选条件图保存在 `all_conditions.html/json/csv`。
+目录主表和实例主报告使用相同参考视图集合，不将被跳过的输入混入参考均值。
+
+`--include-legacy-diagnostics` 是显式的历史诊断模式，不改变严格 evaluate 入口的来源要求。
+旧资产必须能核对 run.json 相机数组与源 camera.json，以及每张留存 RGB／Mask 的相同字节。
+缺生成时哈希、历史模型坐标映射未验证、烘焙依据缺失等均在报告声明；这类数值仅供诊断，
+不与来源完整的资产合并为质量排名。不拟合相机、尺度、曝光，不自动生成 Mask 或补造标定。
+无此参数时不对缺少严格来源记录的资产计分。输出必须位于源 VIGA 目录之外。
