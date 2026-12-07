@@ -151,7 +151,7 @@ For RGB + instance mask + Harvester virtual-camera inputs, start with
 
 ## Independent post-production benchmark
 
-The `benchmarn` branch adds a separate evaluator for completed, baked Gaussian assets.
+The `benchmark` branch adds a separate evaluator for completed, baked Gaussian assets.
 It supports fixed native pinhole/fisheye cameras, reference-image rectification,
 RGB/perceptual and silhouette metrics, and sequential batch reports without modifying production assets.
 See [the benchmark guide](projects/gwm_benchmark/README.md).
