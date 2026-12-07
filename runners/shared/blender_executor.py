@@ -50,7 +50,7 @@ def execute_blender_code(
         cmd = [
             blender_command,
             "--background", blender_file,
-            "--python", blender_script,
+            "--python-exit-code", "1", "--python", blender_script,
             "--", tmp_code_path, str(render_dir)
         ]
 
@@ -68,6 +68,7 @@ def execute_blender_code(
             env=env
         )
 
+        (render_dir / "blender.log").write_text(result.stdout + result.stderr)
         if result.returncode != 0:
             os.unlink(tmp_code_path)
             return False, result.stderr + result.stdout, ""
