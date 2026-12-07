@@ -23,7 +23,10 @@ class DeliveryTests(unittest.TestCase):
         (rounds / 'large-frame.png').write_bytes(b'unneeded temporary frame')
         for name in ['asset.blend', 'asset.ply', 'row.mp4']:
             (self.final / name).write_bytes(('verified fixture: ' + name).encode())
-        self.meta = {'status': 'human_review_pending', 'source': {'views': []},
+        self.meta = {'asset_id': 'fixture', 'category': 'box', 'category_confidence': .9,
+                     'display_name': 'Fixture box', 'appearance': {},
+                     'dimensions': {'unit': 'm', 'mesh_xyz': [.4, .6, .8]},
+                     'status': 'human_review_pending', 'source': {'views': [], 'track_id': '1'},
                      'quality': {'automatic_pass': True, 'video': {'right_stages': [{'label': 'Round 1', 'image': 'output/a.png'}]},
                                  'human_review': {'status': 'pending'}},
                      'files': {p.name: {'sha256': sha256(p)} for p in self.final.iterdir()}}
@@ -40,7 +43,7 @@ class DeliveryTests(unittest.TestCase):
         with zipfile.ZipFile(self.final / 'modeling_history.zip') as archive:
             self.assertIn('output/rounds/1/build_asset.py', archive.namelist())
             self.assertFalse(any(p.endswith('.png') for p in archive.namelist()))
-        meta = json.loads((self.final / 'metadata.json').read_text())
+        meta = json.loads((self.final / 'metadata_raw.json').read_text())
         self.assertFalse(meta['storage']['resumable'])
         self.assertNotIn('image', meta['quality']['video']['right_stages'][0])
         compact_run(self.run)  # Repeated cleanup must not erase provenance or recreate root files.
@@ -72,6 +75,7 @@ class DeliveryTests(unittest.TestCase):
                                 '--reviewer', 'fixture reviewer', '--note', 'fixture reviewed']):
             self.assertEqual(main(), 0)
         self.assertEqual(json.loads((self.final / 'metadata.json').read_text())['status'], 'approved')
+        self.assertEqual(json.loads((self.final / 'metadata_raw.json').read_text())['quality']['human_review']['status'], 'approved')
         self.assertFalse((self.run / 'metadata.json').exists())
 
     def test_timing_survives_compaction_and_records_failures(self):
@@ -85,7 +89,7 @@ class DeliveryTests(unittest.TestCase):
         report = json.loads((self.final / 'timing.json').read_text())
         self.assertEqual([e['status'] for e in report['events']], ['ok', 'failed'])
         self.assertGreaterEqual(report['stage_totals_seconds']['api.build_instance'], 0)
-        self.assertEqual(json.loads((self.final / 'metadata.json').read_text())['timing']['details_file'], 'timing.json')
+        self.assertEqual(json.loads((self.final / 'metadata_raw.json').read_text())['timing']['details_file'], 'timing.json')
 
     def test_run_summary_reads_final_only_metadata(self):
         compact_run(self.run)

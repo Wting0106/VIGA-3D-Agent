@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .data import read_input, save, sha256
 from .delivery import compact_run, metadata_path
+from .asset_metadata import RAW_NAME, refresh_metadata, write_metadata_pair
 
 
 def parser():
@@ -53,12 +54,18 @@ def parser():
     review.add_argument('--note', required=True)
     compact = sub.add_parser('compact', help='Verify and remove intermediates from a completed run, leaving only final/')
     compact.add_argument('--run', required=True)
+    metadata = sub.add_parser('metadata', help='Split/refresh an existing package into raw provenance and a retrieval index; no API calls')
+    metadata.add_argument('--run', required=True)
     return p
 
 
 def main():
     p = parser()
     args = p.parse_args()
+    if args.command == 'metadata':
+        index = refresh_metadata(args.run)
+        print('METADATA_READY', index['asset_id'], Path(args.run).resolve() / 'final')
+        return 0
     if args.command == 'compact':
         print('COMPACTED', compact_run(args.run))
         return 0
@@ -88,9 +95,12 @@ def main():
         if pending.exists():
             pending.unlink()
         meta['files'].pop('PENDING_HUMAN_REVIEW.txt', None)
-        if (run / 'metadata.json').exists():
-            save(run / 'metadata.json', meta)
-        save(run / 'final/metadata.json', meta)
+        # Write both files from the same raw record so review status and asset association stay synchronized.
+        write_metadata_pair(run / 'final', meta)
+        if (run / RAW_NAME).exists() or (run / 'metadata.json').exists():
+            save(run / RAW_NAME, meta)
+            if (run / 'metadata.json').exists():
+                (run / 'metadata.json').unlink()
         print(args.decision, run)
         return 0
     if args.resume and not args.input:

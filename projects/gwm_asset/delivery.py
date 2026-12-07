@@ -6,11 +6,7 @@ from pathlib import Path
 
 from .data import save, sha256
 from .timing import export_timings
-
-
-def metadata_path(run):
-    run = Path(run)
-    return run / 'metadata.json' if (run / 'metadata.json').exists() else run / 'final/metadata.json'
+from .asset_metadata import RAW_NAME, METADATA_NAMES, metadata_path, write_metadata_pair
 
 
 def compact_run(run):
@@ -19,7 +15,7 @@ def compact_run(run):
     meta = json.loads(metadata_path(run).read_text())
     if meta.get('status') not in {'human_review_pending', 'approved', 'rejected'} or not meta['quality'].get('automatic_pass'):
         raise ValueError('Only a completed, automatically validated review package can be compacted; failed runs remain resumable')
-    allowed = {'final', 'output', 'metadata.json', 'run.json', 'video-timeline.json', '.DS_Store'}
+    allowed = {'final', 'output', 'metadata.json', RAW_NAME, 'run.json', 'video-timeline.json', '.DS_Store'}
     unknown = {p.name for p in run.iterdir()} - allowed
     if unknown or (run / 'output').is_symlink() or final.is_symlink():
         raise ValueError('Unexpected files or linked output directory; refusing cleanup: ' + str(unknown))
@@ -77,12 +73,12 @@ def compact_run(run):
         meta['timing'] = {k: v for k, v in report.items() if k not in {'events', 'rounds', 'blender_processes'}}
         meta['timing']['details_file'] = 'timing.json'
     meta['files'] = {p.name: {'path': p.name, 'bytes': p.stat().st_size, 'sha256': sha256(p)}
-                     for p in sorted(final.iterdir()) if p.is_file() and p.name != 'metadata.json'}
-    save(final / 'metadata.json', meta)
+                     for p in sorted(final.iterdir()) if p.is_file() and p.name not in METADATA_NAMES}
+    write_metadata_pair(final, meta)
     # All verification and archival precedes destructive operations. Input data is outside this whitelist.
     if output.exists():
         shutil.rmtree(output)
-    for name in ['metadata.json', 'run.json', 'video-timeline.json', '.DS_Store']:
+    for name in ['metadata.json', RAW_NAME, 'run.json', 'video-timeline.json', '.DS_Store']:
         p = run / name
         if p.exists():
             p.unlink()

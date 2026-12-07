@@ -13,6 +13,7 @@ from . import prompts
 from .client import Client, image, text, validate_code
 from .data import allocate, metadata, read_input, safe_category, save, sha256
 from .timing import measure, export_timings
+from .asset_metadata import RAW_NAME, METADATA_NAMES, metadata_path, write_metadata_pair
 
 HERE = Path(__file__).resolve().parent
 
@@ -116,7 +117,8 @@ def run_instance(args, source):
     run = Path(args.resume).resolve() if args.resume else allocate(args.results_root, instance_name)
     if args.resume and not (run / 'run.json').exists():
         raise ValueError('Completed final-only packages cannot be resumed; create a new run')
-    meta_path = run / 'metadata.json'
+    previous_path = metadata_path(run) if args.resume else None
+    meta_path = run / RAW_NAME
     print('RUN', run, flush=True)
     public_config = {k: v for k, v in vars(args).items() if k not in {'credential_file', 'resume', 'keep_intermediates'}}
     previous_config = None
@@ -140,8 +142,8 @@ def run_instance(args, source):
             'quality': {'human_review': {'status': 'pending'}}}
     conversion_repair = None
     repair_after_round = 0
-    if args.resume and meta_path.exists():
-        previous = json.loads(meta_path.read_text())
+    if previous_path is not None:
+        previous = json.loads(previous_path.read_text())
         if (previous.get('quality', {}).get('ply') or {}).get('pass') is False and args.max_rounds > previous_config['max_rounds']:
             conversion_repair = previous['quality']['ply']
             repair_after_round = previous['quality']['mesh']['round']
@@ -152,6 +154,8 @@ def run_instance(args, source):
         history = run / 'output/metadata_history' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '.json')
         save(history, previous)
     save(meta_path, meta)
+    if previous_path == run / 'metadata.json':
+        previous_path.unlink()  # Legacy raw content was preserved in metadata_history above.
     try:
         with measure(run / 'output/timings.jsonl', 'input_validation'):
             source, camera, all_views = read_input(raw)
@@ -186,6 +190,12 @@ def run_instance(args, source):
                       ('per_view', 'array'), ('category', 'string'), ('display_name', 'string'),
                       ('category_confidence', 'number'), ('appearance', 'object'),
                       ('unobserved_regions', 'array'), ('reason_codes', 'array')]}
+            fields['retrieval_appearance'] = {'type': 'object', 'properties': {
+                'colors': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 6},
+                'shape': {'type': 'string'}, 'material': {'type': 'string'},
+                'brightness': {'type': 'string', 'enum': ['dim', 'medium', 'bright']},
+                'features': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 5}},
+                'additionalProperties': False}
             gate, usage = client.ask(prompts.GATE, [text('Image statistics: ' + json.dumps(eligible))] + reference_content(eligible),
                                      'submit_input_review', fields, list(fields), 4500)
             gate['usage'] = usage
@@ -450,10 +460,11 @@ def run_instance(args, source):
             meta['timing'] = {k: v for k, v in report.items() if k != 'events'}
             meta['timing']['details_file'] = 'timing.json'
         for p in sorted(final.iterdir()):
-            if p.is_file() and p.name != 'metadata.json':
+            if p.is_file() and p.name not in METADATA_NAMES:
                 meta['files'][p.name] = {'path': p.name, 'bytes': p.stat().st_size, 'sha256': sha256(p)}
         save(meta_path, meta)
-        save(final / 'metadata.json', meta)
+        write_metadata_pair(final, meta)
+        save(meta_path, meta)
         if not getattr(args, 'keep_intermediates', False):
             from .delivery import compact_run
             compact_run(run)
@@ -463,7 +474,17 @@ def run_instance(args, source):
         meta['status'] = 'failed'
         meta['errors'].append({'type': type(exc).__name__, 'message': str(exc)})
         save(meta_path, meta)
-        if (run / 'final/metadata.json').exists():
-            save(run / 'final/metadata.json', meta)
+        if (run / 'final' / RAW_NAME).exists():
+            # An invalidated candidate must not retain a success status in its retrieval index.
+            save(run / 'final' / RAW_NAME, meta)
+            index = run / 'final/metadata.json'
+            if index.exists():
+                retrieval = json.loads(index.read_text())
+                retrieval['status'] = 'failed'
+                save(index, retrieval)
+                meta.setdefault('files', {})['metadata.json'] = {'path': 'metadata.json', 'bytes': index.stat().st_size,
+                                                                 'sha256': sha256(index)}
+                save(meta_path, meta)
+                save(run / 'final' / RAW_NAME, meta)
         exc.run_directory = str(run)
         raise

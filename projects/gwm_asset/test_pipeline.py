@@ -103,7 +103,7 @@ class InputTests(unittest.TestCase):
         args = parser().parse_args(['run', '--input', str(self.root), '--results-root', str(Path(self.temp.name) / 'results'),
                                    '--splat-patch', '/unused', '--spirula-path', '/unused'])
         run = run_instance(args, self.root)
-        result = json.loads((run / 'metadata.json').read_text())
+        result = json.loads((run / 'metadata_raw.json').read_text())
         self.assertEqual(result['status'], 'skipped')
         self.assertEqual(result['quality']['input']['reason_codes'], ['too_small'])
         self.assertFalse(list((run / 'output/rounds').iterdir()))
@@ -125,7 +125,7 @@ class InputTests(unittest.TestCase):
                                    '--splat-patch', '/unused', '--spirula-path', '/unused'])
         with self.assertRaises(ValueError):
             run_instance(args, self.root)
-        records = list(results.glob('viga/*/*/metadata.json'))
+        records = list(results.glob('viga/*/*/metadata_raw.json'))
         self.assertEqual(len(records), 1)
         result = json.loads(records[0].read_text())
         self.assertEqual(result['status'], 'failed')

@@ -152,7 +152,7 @@ BAKED 固定外观不保留随视角变化的真实镜面高光，也不是可�
 ```text
 results/viga/<来源实例>/<上海日期-运行号>/
   run.json
-  metadata.json
+  metadata_raw.json
   output/
     reference/                   # 实际输入副本和哈希
     input_quality.json
@@ -166,6 +166,7 @@ results/viga/<来源实例>/<上海日期-运行号>/
   final/
     <category>__i_<稳定哈希>__v001.blend
     <category>__i_<稳定哈希>__v001.ply
+    metadata_raw.json
     metadata.json
     reference_comparison.jpg
     mesh_ply_comparison.jpg
@@ -208,7 +209,8 @@ python -m projects.gwm_asset review \
 不通过时改为 `--decision rejected` 并写明原因；修改 Prompt 或配置后另建运行。
 批准前会核对文件哈希，防止审批与实际产物不一致。批准后的运行不能恢复覆盖。
 
-Metadata v1 字段约定：
+`metadata_raw.json` 保留完整原始记录，作为恢复运行、审核、排查和评估的权威数据。
+旧版完整 `metadata.json` 可兼容读取，迁移后使用新名称；下表描述的是 raw 字段，均予以保留：
 
 | 字段 | 含义 |
 |---|---|
@@ -222,7 +224,7 @@ Metadata v1 字段约定：
 | `appearance` | 观测颜色、亮度、表面观感、形态状态、置信度及固定烘焙模式 |
 | `quality` | 输入筛选、每轮测量/视觉意见、PLY 回读指标、场景/视频/人工审核 |
 | `export` | 烘焙参数、SH 阶数、点数、字节数、采样间距、预算尝试及版本 |
-| `files` | 交付相对文件名、实际字节数和 SHA256；不自哈希 metadata.json |
+| `files` | 交付相对文件名、实际字节数和 SHA256；包含精简 metadata.json 的哈希，不自哈希 metadata_raw.json |
 | `status` / `errors` | `validating`、`skipped`、`failed`、`human_review_pending`、`approved`、`rejected` |
 | `storage` | 是否保留中间结果、代码追溯包、视频位置、能否恢复 |
 | `timing` | 各阶段累计耗时、活动/墙钟时间、完整 timing.json 位置 |
@@ -230,6 +232,43 @@ Metadata v1 字段约定：
 颜色为照片观测属性，受曝光/照明影响，不声称是精确反照率；无法判断的属性填 `unknown`。
 `quality.input.per_view` 记录每张合格输入的清晰度、完整度、遮挡和外观信息判断，
 硬拒绝视图的原因保留在 `source.views[].hard_reject_reasons`。
+
+`metadata.json` 专门供用户/VLM 检索，字段固定为：
+
+| 字段 | 检索语义 |
+|---|---|
+| `asset_id` / `track_id` | 与 raw 相同的资产 ID、来源 Track ID；Track ID 以字符串表示，未知为 null |
+| `category` / `display_name` | 规范类别和简短可辨识名称 |
+| `appearance.colors` | 简短颜色名列表，例如 yellow、red、off_white |
+| `appearance.shape` | 可见形态，例如 cylindrical、raised arch |
+| `appearance.material` | 可靠识别的材质；不确定时省略 |
+| `appearance.brightness` | 参考视图的观测亮暗 dim / medium / bright，不代表固有反照率 |
+| `appearance.features` | 最多 5 个显著特征，如格纹所在区域、展开状态、磨损；不重复罗列颜色或形状 |
+| `category_confidence` | 原始类别判断的置信度 |
+| `dimensions` | 实测模型 L/W/H、单位及轴约定；长度=局部 Y、宽度=局部 X、高度=局部 Z，+Z 朝上 |
+| `ply.file_name` / `ply.path` | PLY 文件名及相对于这两个 JSON 所在目录的路径 |
+| `status` | 区分 human_review_pending / approved / rejected，便于检索时筛选可用资产 |
+
+不把输入 Box 尺寸、相机、逐轮反馈、API 用量、绝对路径或工具配置复制进检索版。
+尺寸来自 evaluated 网格的 `mesh_xyz`，以微米精度四舍五入；原始精度仍保留在 raw。
+未知/不可靠的外观属性直接省略，不填推测值，也不添加缺少辨识度的长描述。
+生成时在原输入审核的同一次 VLM 请求中产生 `retrieval_appearance`，不增加第二次调用。
+旧资产没有该字段时仅对已有原始描述做保守提取，不调用模型、不补充未观察的属性。
+
+成功后自动输出两份 JSON，包括 `--keep-intermediates` 模式；人工批准/拒绝会同步两者的状态。
+失败或跳过建模仅保存 raw 诊断记录，不创建没有有效模型/PLY 的检索项。
+审核、恢复、清理和批次汇总内部读取 raw；benchmark、来源证明等外部调用也应将 Metadata 路径改为 `metadata_raw.json`。
+不得用精简检索版代替需要相机/哈希/导出证明的原始记录。
+
+已有完整成品可无 API 调用地拆分：
+
+```bash
+python -m projects.gwm_asset metadata --run /path/to/results/viga/instance/run
+```
+
+迁移先验证实测尺寸、PLY 相对路径和已有哈希，再保存原始记录并写检索版；可重复执行。
+原有未知自定义字段也保留在 raw。旧成品的 Blend、PLY、图片和视频不会修改。
+实际示例与验证说明见 `docs/gwm_metadata_example.md`。
 
 ## 场景插入检查
 
@@ -274,7 +313,7 @@ Metadata v1 字段约定：
 离线回归测试：
 
 ```bash
-python -m unittest projects.gwm_asset.test_pipeline projects.gwm_asset.test_delivery -v
+python -m unittest projects.gwm_asset.test_pipeline projects.gwm_asset.test_delivery projects.gwm_asset.test_metadata -v
 ```
 
 真实 Blender 回归（临时几何夹具，不生成生产实例）：
