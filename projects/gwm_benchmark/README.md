@@ -5,6 +5,29 @@
 计算指标。不调用生成模型，不修改 VIGA 生成流程、资产、相机、材质、曝光或原有人工审核状态。
 这不是 Artisan 的原始排行榜协议，也不依赖 GT Mesh。
 
+## 两套匹配协议（v1.1）
+
+| 建模输入 | 评测 profile | 评测照片／Mask | 相机 |
+|---|---|---|---|
+| 实例小图（例如 512×512） | `cropped` | 建模时同一套小图和小图 Mask | 小图 camera.json 的虚拟方向、距离和 FOV，固定原值 |
+| 原生照片（例如 1920×1080） | `native` | 建模时同一套原图和原图 Mask | 原图内外参、畸变及 Box 位姿，固定去畸变 |
+
+分别复制 `example_cropped.toml`、`example_native.toml`。`profile="auto"`（缺省）从资产记录的相机格式选择。
+**推荐省略配置中的 `camera`**：自动使用 `metadata.source.input_views/camera.json`，避免手动换错数据集。
+显式指定 `camera` 仅用于输入数据搬家后的相同内容副本；不能把另一版本相机用于该资产。
+
+运行前校验：
+
+1. `metadata.source.camera_sha256` 必须匹配实际相机文件。
+2. 每张 RGB、Mask 的 SHA256 和尺寸必须与生成记录逐一匹配。
+3. `profile` 必须匹配相机表示；源相机是小图时，不能换原图相机，反之亦然。
+4. `source.selected_views` 中参与生成的视角不能被标为 `test`。
+
+报告保存 `input_profile`、完整来源及验证结果，并展示**实际读取的条件图**、GT 合成图和同视角渲染。
+两套协议的得分独立解释，不能跨分辨率或跨表示直接排名。
+当前 GWM **生成器**只支持裁剪虚拟相机输入；`native` 是独立评测器支持的协议，
+仅用于已经有原图建模记录的资产。本次没有新增原图生成器支持，也没有把小图生成资产冒充为原图生成资产。
+
 ## 安装
 
 Host Python 3.11+，与 Blender 的内置 Python 分开：
@@ -22,19 +45,22 @@ Spirula 需要可用的 GPU／Vulkan；沙箱禁止 GPU 时需要在有 GPU 权�
 
 ## 每个资产一个配置
 
-复制本目录 `example_native.toml` 到自己的评测配置位置，填写真实路径。所有相对路径相对于配置文件。
+按建模数据版本复制 `example_cropped.toml` 或 `example_native.toml` 到自己的配置位置，填写真实路径。
+所有相对路径相对于配置文件。
 
 必需输入：
 
-- `camera`：原生照片目录的 `camera.json`，以及其中引用的 RGB 和二值实例 Mask（0/255）。
+- `camera`：与建模一致的照片目录的 `camera.json`，以及其中引用的 RGB 和二值实例 Mask（0/255）；可省略自动沿用生成来源。
 - `baked_ply`：最终烘焙 Gaussian PLY，不能是普通网格 PLY 或未烘焙源 Mesh。
-- `metadata`：GWM 生产流程的最终 metadata，包含 `export.lighting=BAKED`、PLY SHA256、
-  `coordinates.asset_to_box_matrix`。SHA256 必须与实际 PLY 一致。
-- `camera_axes="opencv"`：明确确认原生相机为 +X 右、+Y 下、+Z 前。
+- `metadata`：生产流程最终 metadata，包含 `source.input_views`、`source.camera_sha256`、
+  `source.views`（逐图 index、size、rgb_sha256、mask_sha256），以及 `export.lighting=BAKED`、PLY SHA256。
+  native 还需要 `coordinates.asset_to_box_matrix` 或显式的 `asset_to_box`。
+- `camera_axes="opencv"`：native 协议明确确认原生相机为 +X 右、+Y 下、+Z 前。
 - `splits`：每一视角的 `reference` 或 `test`。缺省全部为 reference；不能将生成阶段用过的照片标为 test。
 
-旧资产没有新 metadata 时，可用 `bake_report`（必须含 `lighting=BAKED`）和
-`baked_ply_sha256` 作为烘焙溯源，并显式填写 `asset_to_box`。不根据形状猜轴向或缩放来提高分数。
+旧资产没有烘焙记录时，可用 `bake_report`（必须含 `lighting=BAKED`）和
+`baked_ply_sha256` 补充烘焙溯源；仍须提供真实生成输入的 metadata.source，不能事后把另一套图记成生成输入。
+native 显式填写 `asset_to_box`。不根据形状猜轴向或缩放来提高分数。
 自定义模型坐标必须提供正确的刚体映射；不支持在评测时缩放资产。
 
 原生相机格式支持：
@@ -69,9 +95,14 @@ T_asset_camera = inverse(T_world_box × T_box_asset) × T_world_camera
 6. 直接回读 PLY，关闭重打光、景深、额外世界灯光和合成器；Standard、曝光 0、gamma 1。
    **烘焙不等于反演了真实照片照明**，这里测的是交付资产已经烘焙的最终外观，不用 GT 颜色重新拟合它。
 
-现有裁剪版虚拟相机也可做诊断：使用真正与裁剪 RGB 匹配的 camera.json，加 `allow_virtual=true`。
+裁剪版虚拟相机使用 `profile="cropped"`，直接读取与裁剪 RGB 匹配的生成来源 camera.json。
 只采用原始 FOV／方向／距离，不读取生产流程的 `camera_registration.json`；报告标为 `virtual_approximate`。
 明确带 `reference_only`／`not_valid_for_native_images` 的裁剪参数禁止与原生 RGB 混用。
+
+例如 track201 的 `harvester_data_training_split_v001/.../input_views/camera.json` 对应小图：
+`normalized_cam_positions` 为归一化方向，`cam_dists` 为到 Box 中心距离（米），`cam_fovs` 为水平 FOV（度）。
+生成和评测适配器采用 `(x,y,z)→(y,-x,-z)`、看向 `(0,0,H/2)`、固定上方向，得到资产局部坐标中的相机。
+这是简化的虚拟观测参数，不是原生完整 K/R/t、畸变或任意滚转矩阵，不能额外证明像素标定精确。
 
 ## 执行
 
@@ -122,6 +153,7 @@ eval-001/
   input_hashes.json, render_job.json, render_report.json, render.log
   source/                         # 本次评测代码快照、配置
   views/000/
+    condition.png                 # 本视角实际读取的原始条件 RGB，展示用
     gt.png, mask.png, valid.png    # 校正后的实际评测输入
     prediction.png                # 实际烘焙 PLY 的同视角 RGBA
     gt_composite.png, prediction_composite.png
@@ -145,4 +177,5 @@ blender -b --factory-startup --python-exit-code 1 -P projects/gwm_benchmark/gaus
 ```
 
 单元回归覆盖坐标变换、鱼眼射线、输入拒绝、漏部件、漂浮物、遮挡排除及无测试图语义；
+另覆盖两种建模来源匹配、相机／RGB／Mask 版本误用、参与生成视角误标为测试图的拒绝；
 Blender 回归独立检查 12 个非方形／非居中／旋转相机投影，Gaussian 回归验证实际光栅器半像素约定。

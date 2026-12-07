@@ -16,6 +16,7 @@ import numpy as np
 from . import PROTOCOL
 from .cameras import load_cameras, prepare
 from .metrics import LPIPS, evaluate_view, summarize
+from .provenance import resolve_profile, verify_views
 
 HERE = Path(__file__).resolve().parent
 
@@ -40,12 +41,13 @@ def load_case(path):
     for key in ['camera', 'baked_ply', 'metadata', 'bake_report', 'blender', 'spirula_path', 'lpips_cache']:
         if config.get(key):
             config[key] = str((path.parent / config[key]).resolve())
-    for key in ['camera', 'baked_ply', 'blender']:
+    for key in ['baked_ply', 'blender']:
         if not Path(config[key]).is_file():
             raise ValueError('Missing '+key+': '+config[key])
     if not (Path(config['spirula_path'])/'spirula_render').is_dir():
         raise ValueError('spirula_path must contain spirula_render')
     metadata = json.loads(Path(config['metadata']).read_text()) if config.get('metadata') else {}
+    source = resolve_profile(config, metadata)
     ply = Path(config['baked_ply'])
     ply_hash = digest(ply)
     proof = metadata.get('export', {})
@@ -77,6 +79,7 @@ def load_case(path):
     if type(config.get('max_side', 0)) is not int or config.get('max_side', 0) < 0:
         raise ValueError('max_side must be a nonnegative integer (0 preserves original resolution)')
     views = load_cameras(config['camera'], config, metadata)
+    config['input_provenance'] = verify_views(config, source, views)
     inputs = [path, Path(config['camera']), ply]
     inputs += [Path(config[k]) for k in ['metadata', 'bake_report'] if config.get(k)]
     for view in views:
@@ -119,13 +122,16 @@ def write_report(folder, report):
         images = ''.join(f'<figure><img src="views/{i:03d}/{name}.png"><figcaption>{label}</figcaption></figure>'
                          for name, label in [('crop_gt', 'GT crop'), ('crop_prediction', 'Baked PLY crop'),
                                              ('silhouette_overlay', 'GT green / prediction red')])
-        rows.append(f'<h2>View {i}: {html.escape(record["split"])}</h2><div>{images}</div><pre>'
+        condition = f'<div><figure><img src="views/{i:03d}/condition.png"><figcaption>Actual condition RGB (original file)</figcaption></figure>'
+        condition += f'<figure><img src="views/{i:03d}/gt_composite.png"><figcaption>GT used for metrics</figcaption></figure>'
+        condition += f'<figure><img src="views/{i:03d}/prediction_composite.png"><figcaption>Same-camera baked PLY</figcaption></figure></div>'
+        rows.append(f'<h2>View {i}: {html.escape(record["split"])}</h2>{condition}<div>{images}</div><pre>'
                     +html.escape(json.dumps(record, indent=2))+'</pre>')
     (folder/'report.html').write_text('<!doctype html><meta charset="utf-8"><title>VIGA asset benchmark</title>'
         '<style>body{font:15px system-ui;margin:30px}div{display:flex;gap:10px}figure{margin:0;width:32%}'
         'img{width:100%}pre{background:#eee;padding:15px;white-space:pre-wrap}</style>'
         '<h1>Post-production baked asset evaluation</h1><pre>'
-        +html.escape(json.dumps({k:report[k] for k in ['protocol', 'camera_status', 'acceptance', 'limitations']}, indent=2))
+        +html.escape(json.dumps({k:report[k] for k in ['protocol', 'input_profile', 'input_provenance', 'camera_status', 'acceptance', 'limitations']}, indent=2))
         +'</pre>'+''.join(rows))
 
 
@@ -162,6 +168,7 @@ def evaluate(path, output, skip_lpips=False, timeout=1800):
         if changed:
             raise RuntimeError('Input changed during evaluation: '+str(changed))
         report = dict(protocol=PROTOCOL, status='measured', camera_status=views[0]['calibration'],
+            input_profile=config['profile'], input_provenance=config['input_provenance'],
             appearance='actual_baked_gaussian_ply_no_relighting', metric_options=options,
             color_space='sRGB; fixed Standard transfer, exposure=0; no GT-driven color/lighting correction',
             lpips=network.versions if network else {'status': 'explicitly_skipped'},
@@ -203,7 +210,8 @@ def main():
         LPIPS(args.cache, download=True)
     elif args.command == 'inspect':
         config, views, options, hashes = load_case(args.config)
-        print(json.dumps(dict(views=views, metric_options=options, input_hashes=hashes), indent=2))
+        print(json.dumps(dict(input_profile=config['profile'], input_provenance=config['input_provenance'],
+                              views=views, metric_options=options, input_hashes=hashes), indent=2))
     elif args.command == 'evaluate':
         report = evaluate(args.config, args.output, args.skip_lpips, args.timeout)
         return int(report['acceptance']['status'] == 'failed')

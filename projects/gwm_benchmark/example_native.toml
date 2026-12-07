@@ -1,4 +1,6 @@
 # Paths resolve relative to THIS file. Replace placeholders with your completed asset.
+profile = "native"
+# camera can be omitted: use metadata.source.input_views/camera.json automatically.
 camera = "/path/to/native/input_views/camera.json"
 baked_ply = "/path/to/completed-run/final/asset.ply"
 metadata = "/path/to/completed-run/final/metadata.json"
@@ -10,7 +12,7 @@ lpips_cache = "../../.benchmark-cache"
 # 0 preserves the original dimensions; any downsampling is logged in each K/size.
 max_side = 0
 # Declare provenance explicitly. Only label views never used in generation as test.
-splits = ["reference", "reference", "test", "test"]
+splits = ["reference", "reference", "reference", "reference"]
 # asset_to_box is read from metadata; override only using an independently known transform.
 # asset_to_box = [[0,-1,0,0],[1,0,0,0],[0,0,1,-0.5],[0,0,0,1]]
 # Optional source-resolution ignore masks: WHITE = occluder/unknown; empty = none.

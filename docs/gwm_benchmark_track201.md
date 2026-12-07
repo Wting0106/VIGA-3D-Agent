@@ -2,6 +2,11 @@
 
 日期：2026-12-07。分支：`benchmarn`，基于 `GWM_asset` 的 `aae2833`。
 
+> 历史记录：下面的 native-final 是 v1.0 原图标定链路验证，所用资产实际由小图生成，
+> 因此它不是“建模输入一致”的正式评测。v1.1 已禁止这种数据版本混用。
+> 当前该资产的正式匹配评测使用 `cropped-conditions.toml`，结果见同级 `cropped-matched/`。
+> 旧报告保留作追溯，不与新协议合并统计。
+
 ## 实际输入和执行
 
 - 使用现有生产结果 `parking-lock-yr-m83-11939-20260924-074355-track-201/20261207-001`。
@@ -57,3 +62,20 @@ native-full-fov-check 为显式跳过 LPIPS 的部分验证；最终结果以 na
 - 环境：Blender 5.3.0，torch 2.15.0，torchvision 0.29.2，lpips 0.1.4；报告保留版本。
 
 使用方法与指标口径见 `projects/gwm_benchmark/README.md`。
+
+## v1.1：与建模输入匹配的小图版
+
+实际执行配置：`results/benchmark/track201-20261207/cropped-conditions.toml`。
+省略 camera，自动读取生成 metadata 中 `source.input_views/camera.json`；profile=cropped。
+结果目录：`results/benchmark/track201-20261207/cropped-matched/`。
+
+- 四张条件 RGB 和 Mask 均为原始 512×512 小图，camera/RGB/Mask 哈希与生成记录一致。
+- 使用简化虚拟相机的原始方向、距离及 FOV，不加载生产流程拟合后的焦距／主点。
+- 报告 `virtual_approximate`，不将简化相机声称为精确原生标定；没有独立测试集。
+- condition.png 解码像素逐一与源小图相同，实际条件图在 HTML 中直接展示。
+- 四视角均值：前景 PSNR 14.8254 dB、crop SSIM 0.6508、crop LPIPS 0.6650、Mask IoU 0.6243。
+- 不能将与历史报告的得分差异归因于模型变化：模型未变，图像表示／分辨率／投影协议不同。
+- 当前 27 项 Python 回归通过；真实验证了用该小图生成资产切换到原图相机时会拒绝。
+
+原图版仍可用于**从原图生成且具有对应 source 记录的资产**。当前没有这样的已生成实例，
+因此不伪造第二个真实生成样例；原生相机投影及来源匹配由既有真实投影回归和原图 profile 回归覆盖。

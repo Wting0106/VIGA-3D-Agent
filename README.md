@@ -155,3 +155,5 @@ The `benchmarn` branch adds a separate evaluator for completed, baked Gaussian a
 It supports fixed native pinhole/fisheye cameras, reference-image rectification,
 RGB/perceptual and silhouette metrics, and sequential batch reports without modifying production assets.
 See [the benchmark guide](projects/gwm_benchmark/README.md).
+Choose the matched `cropped` or `native` profile (or `auto` from generation metadata).
+Evaluation verifies generation camera, RGB and mask hashes to prevent mixing small-image modeling with original-image scoring.

@@ -206,6 +206,9 @@ def remap(array, u, v, nearest=False):
 
 def prepare(view, folder):
     folder.mkdir(parents=True)
+    # Show the actual condition image too, before masking/cropping/rectification.
+    with Image.open(view['rgb']) as image:
+        image.convert('RGB').save(folder/'condition.png')
     u, v, valid = rectification_map(view)
     rgb = remap(np.asarray(Image.open(view['rgb']).convert('RGB'), dtype=float), u, v)
     mask = remap(np.asarray(Image.open(view['mask']).convert('L')), u, v, True) > 127

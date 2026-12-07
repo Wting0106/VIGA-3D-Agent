@@ -12,6 +12,7 @@ from PIL import Image
 from .cameras import load_cameras, prepare, rectification_map, remap, rigid
 from .metrics import evaluate_view, ssim, summarize
 from .__main__ import gates
+from .provenance import digest, resolve_profile, verify_views
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -178,6 +179,54 @@ class BenchmarkTests(unittest.TestCase):
         records = json.loads((output/'batch.json').read_text())
         self.assertEqual([r['status'] for r in records], ['failed', 'measured'])
         self.assertTrue((output/'batch.csv').is_file())
+
+    def source(self):
+        return dict(input_views=str(self.root), camera_sha256=digest(self.root/'camera.json'),
+                    selected_views=[0], views=[dict(index=0, size=[128, 96],
+                        rgb_sha256=digest(self.root/'rgb.png'), mask_sha256=digest(self.root/'mask.png'))])
+
+    def test_native_profile_requires_same_generation_camera_and_images(self):
+        view = self.load()
+        view['split'] = 'reference'
+        source = self.source()
+        config = {'profile': 'auto'}
+        self.assertEqual(resolve_profile(config, {'source':source}), source)
+        self.assertEqual(config['profile'], 'native')
+        self.assertTrue(verify_views(config, source, [view])['verified'])
+        Image.new('RGB', (128, 96), 'red').save(self.root/'rgb.png')
+        with self.assertRaisesRegex(ValueError, 'rgb differs'):
+            verify_views(config, source, [view])
+
+    def test_cropped_profile_automatically_uses_the_recorded_virtual_camera(self):
+        self.camera = dict(frame_filenames=['rgb.png'], mask_filenames=['mask.png'],
+            normalized_cam_positions=[[1, 0, 0]], cam_dists=[2], cam_fovs=[40], object_lwh=[1, 1, 1])
+        self.config['allow_virtual'] = True
+        self.config['splits'] = ['reference']
+        view = self.load()
+        source = self.source()
+        config = {'profile':'cropped'}
+        resolve_profile(config, {'source':source})
+        self.assertTrue(config['allow_virtual'])
+        self.assertEqual(verify_views(config, source, [view])['profile'], 'cropped')
+        config['profile'] = 'native'
+        with self.assertRaisesRegex(ValueError, 'conflicts'):
+            resolve_profile(config, {'source':source})
+
+    def test_camera_switch_mask_switch_and_training_as_test_are_rejected(self):
+        view = self.load()
+        source = self.source()
+        config = {'profile': 'native'}
+        resolve_profile(config, {'source':source})
+        with self.assertRaisesRegex(ValueError, 'selected for generation'):
+            verify_views(config, source, [view])
+        view['split'] = 'reference'
+        Image.new('L', (128, 96), 255).save(self.root/'mask.png')
+        with self.assertRaisesRegex(ValueError, 'mask differs'):
+            verify_views(config, source, [view])
+        self.camera['camera_intrinsics'][0][0] = 101
+        self.load()
+        with self.assertRaisesRegex(ValueError, 'differs from generation camera'):
+            resolve_profile(config, {'source':source})
 
 
 if __name__ == '__main__':

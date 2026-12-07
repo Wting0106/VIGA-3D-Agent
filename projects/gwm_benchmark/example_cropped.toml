@@ -1,0 +1,18 @@
+# Cropped RGB modeling -> the SAME cropped RGB, masks and nominal virtual cameras.
+profile = "cropped"
+metadata = "/path/to/completed-run/final/metadata.json"
+baked_ply = "/path/to/completed-run/final/asset.ply"
+# Omit camera to select the camera.json recorded by generation metadata.
+# camera = "/path/to/cropped/input_views/camera.json"
+lighting = "BAKED"
+blender = "/Applications/Blender.app/Contents/MacOS/Blender"
+spirula_path = "/path/to/Blender/extensions/user_default"
+lpips_cache = "../../.benchmark-cache"
+max_side = 0
+splits = ["reference", "reference", "reference", "reference"]
+
+[metrics]
+background = [0.5, 0.5, 0.5]
+alpha_threshold = 0.5
+crop_padding = 0.1
+boundary_radius = 2
