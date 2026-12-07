@@ -10,8 +10,9 @@ import numpy as np
 from PIL import Image
 
 from .cameras import load_cameras, prepare, rectification_map, remap, rigid
-from .metrics import evaluate_view, ssim, summarize
-from .__main__ import gates
+from .metrics import CORE_METRICS, evaluate_view, ssim, summarize
+from .embedding import EDR, prepare_pair
+from .__main__ import gates, write_report
 from .provenance import digest, resolve_profile, verify_views
 
 
@@ -167,17 +168,111 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(gates([result], {'crop_lpips_max': .3})['status'], 'failed')
         self.assertEqual(gates([result], {})['status'], 'not_configured')
 
+    def test_ed_r_empty_prediction_is_missing_and_cannot_pass_gate(self):
+        view, path = self.fixture(np.zeros((96, 128, 4), dtype='uint8'))
+        import torch
+        network = EDR.__new__(EDR)
+        network.torch = torch
+        # Empty foreground must be rejected before any model inference.
+        result = evaluate_view(view, path, {}, ed_r=network)
+        self.assertIsNone(result['ed_r'])
+        self.assertEqual(result['ed_r_status'], 'empty_prediction')
+        self.assertEqual(gates([result], {'ed_r_max': .5})['status'], 'failed')
+        self.assertEqual(summarize([result])['test']['metrics']['ed_r']['measured_views'], 0)
+
+    def test_ed_r_semantic_crop_normalizes_translation_without_changing_iou(self):
+        mask = self.mask > 127
+        rgb = self.rgb/255
+        valid = np.ones(mask.shape, dtype=bool)
+        background = np.array([.5]*3)
+        pred = np.where(mask[..., None], rgb, background)
+        first, _ = prepare_pair(pred, rgb, mask, mask, valid, background)
+        shifted, _ = prepare_pair(np.roll(pred, 8, axis=1), rgb, np.roll(mask, 8, axis=1), mask, valid, background)
+        np.testing.assert_array_equal(first[0][0], shifted[0][0])
+        np.testing.assert_array_equal(first[0][1], shifted[0][1])
+        # This is why independently cropped ED-R must be paired with fixed-camera IoU.
+        view, path = self.fixture(np.roll(np.dstack([self.rgb, self.mask]), 8, axis=1))
+        self.assertLess(evaluate_view(view, path, {})['mask_iou'], 1)
+
+    def test_ed_r_respects_ignore_and_rejects_thin_eroded_gt(self):
+        mask = self.mask > 127
+        valid = np.ones(mask.shape, dtype=bool)
+        valid[:, 60:80] = False
+        pair, status = prepare_pair(self.rgb/255, self.rgb/255, mask, mask, valid, np.array([.5]*3))
+        self.assertEqual(status, 'prepared')
+        self.assertEqual(pair[0][0].shape, (256, 256, 3))
+        thin = np.zeros_like(mask)
+        thin[30:33, 30:98] = True
+        self.assertEqual(prepare_pair(self.rgb/255, self.rgb/255, mask, thin, valid,
+                                     np.array([.5]*3))[1], 'empty_gt_after_erosion')
+
+    def test_ed_r_excludes_cls_and_register_tokens_and_pools_only_foreground(self):
+        import torch
+        from types import SimpleNamespace
+        network = EDR.__new__(EDR)
+        network.torch = torch
+        class Model:
+            config = SimpleNamespace(patch_size=16, num_register_tokens=4)
+            def __call__(self, pixel_values):
+                self.pixels = pixel_values
+                # Prefix has deliberately huge features; foreground has only the top half.
+                tokens = torch.full((1, 261, 2), 999.)
+                tokens[:, 5:133] = torch.tensor([1., 2.])
+                tokens[:, 133:] = torch.tensor([3., 4.])
+                return SimpleNamespace(last_hidden_state=tokens)
+        network.model = Model()
+        mask = np.zeros((256, 256), dtype=bool)
+        mask[:128] = True
+        vector = network.embedding(np.zeros((256, 256, 3), dtype='uint8'), mask)
+        np.testing.assert_allclose(vector.numpy(), [1., 2.])
+        self.assertEqual(network.model.pixels.shape, (1, 3, 256, 256))
+
+    def test_ed_r_transformers_architecture_smoke_without_pretrained_scores(self):
+        # Small random network verifies the HF interface only; never used in an asset report.
+        import torch
+        from transformers import AutoModel, DINOv3ViTConfig
+        network = EDR.__new__(EDR)
+        network.torch = torch
+        config = DINOv3ViTConfig(hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+                               num_attention_heads=4, num_register_tokens=4, patch_size=16)
+        network.model = AutoModel.from_config(config).eval()
+        image = np.zeros((256, 256, 3), dtype='uint8')
+        vector = network.embedding(image, np.ones((256, 256), dtype=bool))
+        self.assertEqual(tuple(vector.shape), (32,))
+        self.assertTrue(torch.isfinite(vector).all())
+        with self.assertRaisesRegex(ValueError, 'weights missing'):
+            EDR(self.root/'no-checkpoint')
+
+    def test_report_exposes_six_metrics_and_partial_measurement_counts(self):
+        view, path = self.fixture()
+        first = evaluate_view(view, path, {})
+        second = dict(first, index=1, ed_r=.2, ed_r_status='measured')
+        group = summarize([first, second])
+        self.assertEqual(group['test']['metrics']['ed_r']['status'], 'partial')
+        self.assertEqual(group['test']['metrics']['ed_r']['missing_views'], 1)
+        report = dict(protocol='test', input_profile='native', input_provenance={}, camera_status='fixed',
+                      acceptance={}, limitations=[], summary=group, per_view=[first, second])
+        write_report(self.root, report)
+        page = (self.root/'report.html').read_text()
+        for _, label, _ in CORE_METRICS:
+            self.assertIn(label, page)
+        self.assertIn('N/A', page)
+
     def test_batch_preserves_failure_and_continues_to_next_asset(self):
         from .__main__ import main
         output = self.root/'batch'
         with patch('sys.argv', ['benchmark', 'batch', '--configs', 'broken.toml', 'valid.toml',
                                 '--output', str(output), '--skip-lpips']), \
                 patch('projects.gwm_benchmark.__main__.evaluate', side_effect=[ValueError('bad calibration'),
-                      {'status': 'measured', 'acceptance': {'status': 'not_configured'}}]) as run:
+                      {'status': 'measured', 'acceptance': {'status': 'not_configured'},
+                       'summary': {'reference': {'views': 2, 'metrics': {'ed_r': {
+                           'mean': .25, 'worst': .3, 'worst_view': 1, 'measured_views': 2, 'missing_views': 0}}}}}]) as run:
             self.assertEqual(main(), 1)
             self.assertEqual(run.call_count, 2)
         records = json.loads((output/'batch.json').read_text())
         self.assertEqual([r['status'] for r in records], ['failed', 'measured'])
+        self.assertEqual(records[1]['reference_ed_r_mean'], .25)
+        self.assertEqual(records[1]['reference_ed_r_worst_view'], 1)
         self.assertTrue((output/'batch.csv').is_file())
 
     def source(self):

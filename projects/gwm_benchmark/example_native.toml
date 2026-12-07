@@ -9,6 +9,7 @@ camera_axes = "opencv"
 blender = "/Applications/Blender.app/Contents/MacOS/Blender"
 spirula_path = "/path/to/Blender/extensions/user_default"
 lpips_cache = "../../.benchmark-cache"
+ed_r_model = "../../.benchmark-cache/ed-r-dinov3"
 # 0 preserves the original dimensions; any downsampling is logged in each K/size.
 max_side = 0
 # Declare provenance explicitly. Only label views never used in generation as test.

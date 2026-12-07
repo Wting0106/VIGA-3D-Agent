@@ -5,6 +5,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter
 
+CORE_METRICS = [('fg_psnr_db', 'PSNR ↑', True), ('crop_ssim', 'SSIM ↑', True),
+                ('crop_lpips', 'LPIPS ↓', False), ('ed_r', 'ED-R ↓', False),
+                ('mask_iou', 'mask IoU ↑', True), ('boundary_iou', 'boundary IoU ↑', True)]
+
 
 def morph(mask, radius, dilate=False):
     if not radius:
@@ -68,7 +72,7 @@ class LPIPS:
             return float(self.network(tensor(a), tensor(b)).item())
 
 
-def evaluate_view(view, render_path, options, lpips=None):
+def evaluate_view(view, render_path, options, lpips=None, ed_r=None):
     folder = Path(view['prepared'])
     gt = np.asarray(Image.open(folder/'gt.png').convert('RGB'), dtype=float)/255
     mask = np.asarray(Image.open(folder/'mask.png').convert('L')) > 127
@@ -113,6 +117,8 @@ def evaluate_view(view, render_path, options, lpips=None):
     gb = (mask & ~morph(mask, band)) & valid
     bu = (pb | gb).sum()
     result['boundary_iou'] = float((pb & gb).sum()/bu) if bu else None
+    result['ed_r'], result['ed_r_status'] = (ed_r(pred, gt, pm, mask, valid, background, folder)
+                                            if ed_r else (None, 'explicitly_skipped'))
     # Store the exact comparisons used for metrics, plus a silhouette overlay.
     def save(name, a):
         Image.fromarray(np.uint8(np.clip(a*255+.5, 0, 255))).save(folder/name)
@@ -138,15 +144,17 @@ def summarize(records):
         for key, higher in [('fg_psnr_db', True), ('fg_mae', False), ('mask_iou', True),
                             ('foreground_precision', True), ('foreground_recall', True),
                             ('outside_alpha_per_gt_area', False), ('boundary_iou', True),
-                            ('crop_ssim', True), ('crop_lpips', False)]:
+                            ('crop_ssim', True), ('crop_lpips', False), ('ed_r', False)]:
             values = [(r['index'], math.inf if key == 'fg_psnr_db' and r['fg_psnr_identical'] else r[key]) for r in rows]
             values = [(i, v) for i, v in values if v is not None]
             if not values:
-                group['metrics'][key] = {'status': 'not_measured'}
+                group['metrics'][key] = {'status': 'not_measured', 'measured_views': 0,
+                                         'missing_views': len(rows)}
                 continue
             worst = min(values, key=lambda x:x[1]) if higher else max(values, key=lambda x:x[1])
             mean = float(np.mean([v for _, v in values]))
-            group['metrics'][key] = {'mean': mean if math.isfinite(mean) else None,
+            group['metrics'][key] = {'status': 'measured' if len(values) == len(rows) else 'partial',
+                'missing_views': len(rows)-len(values), 'mean': mean if math.isfinite(mean) else None,
                 'mean_is_infinite': not math.isfinite(mean), 'worst': worst[1] if math.isfinite(worst[1]) else None,
                 'worst_is_infinite': not math.isfinite(worst[1]), 'worst_view': worst[0], 'measured_views': len(values)}
         result[split] = group

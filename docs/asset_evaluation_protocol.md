@@ -1,6 +1,6 @@
 # 实例资产评测协议
 
-实现版本：`gwm-benchmark-1.1`。适用阶段：VIGA 建模、光照烘焙及 Gaussian PLY 导出完成后，独立运行。
+实现版本：`gwm-benchmark-1.2`。适用阶段：VIGA 建模、光照烘焙及 Gaussian PLY 导出完成后，独立运行。
 本协议评价交付资产在条件视角下的外观、投影轮廓和可见区域残留；不是完整 3D 几何／场景插入验收。
 
 ## 1. 评价对象和输入
@@ -84,11 +84,19 @@ RGB 对比的对象是**已经烘焙的最终外观**。不会为评测重新调
 | fg_mae ↓ | F 内 RGB 绝对误差均值 | 直接查看颜色偏差幅度 |
 | crop_lpips ↓ | F 的包围框，每侧留边为长边 10%，两图同框；alex-v0.1 | 感知外观；不是严格 masked LPIPS |
 | crop_ssim ↑ | 同一裁剪图；11×11、sigma=1.5、总体协方差、valid window 平均 | 局部图像结构；不是 3D 几何指标 |
+| ed_r ↓ | 官方 DINOv3 ViT-H+ 前景 patch 均值的 1−cosine；GT 11×11 椭圆腐蚀，两图各自前景裁剪留边 5%，缩放为 256×256 | 语义特征相似；独立裁剪不评价位置或绝对尺度 |
 | mask_iou ↑ | V 内 M 与 Q 的交集／并集 | 可见投影轮廓一致性 |
 | foreground_precision ↑ | V 内交集／预测前景面积；空预测为 0 | 多余投影结构 |
 | foreground_recall ↑ | V 内交集／GT 前景面积 | 缺失的可见结构 |
 | boundary_iou ↑ | 各自 Mask 内部 2 像素边界带的交并比 | 轮廓边缘辅助检查 |
 | outside_alpha_per_gt_area ↓ | V 内 GT 膨胀 2 像素后外部的 Alpha 总量／有效 GT 面积 | 可见域残留；可大于 1 |
+
+核心验收列为 **PSNR、SSIM、LPIPS、ED-R、mask IoU、boundary IoU**；其余为辅助排错指标。
+ED-R 采用 [Asset Harvester 官方方法](https://github.com/NVIDIA/asset-harvester/blob/main/benchmark/embedding_metrics.py)
+的前景特征池化方式，不使用 CLS／register tokens。本地变体标记 `asset-harvester-style-ed-r-v1`：
+固定本协议背景、valid/ignore 处理、空前景记为缺测，不能与上游榜单直接混合。
+空预测不返回 0；GT 腐蚀后为空、特征网格无前景时也保留具体缺测原因。ED-R 只能辅助评价视觉语义，
+不能证明实例身份完全一致、真实几何正确或隐藏面完整。必须同时读取固定相机下的轮廓指标。
 
 PSNR 不在预测／GT 交集内算，避免漏掉的部件被排除。预测不能被 GT 掩码强行裁干净后再评价轮廓。
 远处残留由全幅 IoU／Alpha 指标检查，不能仅凭物体裁剪内 LPIPS 判断不存在漂浮物。
@@ -115,8 +123,9 @@ PSNR 不在预测／GT 交集内算，避免漏掉的部件被排除。预测不
 | 每个资产 | reference／test 分开；各指标算术均值、最差值、最差视角、有效测量视角数 |
 | 有配置阈值 | 每个视角分别执行所有门槛；任一违规则 thresholds failed，并列出 violations |
 | 无配置阈值 | measured + acceptance not_configured，只报告测量，不宣称合格 |
-| 批次 | batch.json／batch.csv 记录每个资产的运行状态、门槛结果或错误；单资产失败后继续 |
+| 批次 | batch.json／batch.csv 记录每资产运行状态、门槛结果或错误，以及六项 reference／test 均值、最差值、最差视角、测量／缺测数；单资产失败后继续 |
 
+缺测指标的汇总为 partial 或 not_measured，并记录 missing_views；完整度 metric_completeness 单独输出。
 当前 batch 不自动生成跨资产质量均值。汇总全库时先算每资产均值，再对同协议资产做等权均值，
 避免视角多的资产占更大权重；同时单列总数、渲染失败数、缺测数和门槛通过数，不能只汇报成功样本。
 不同 profile／分辨率配置／指标版本／遮挡标注策略分别统计，不合成一个平均分。
@@ -127,7 +136,8 @@ PSNR 不在预测／GT 交集内算，避免漏掉的部件被排除。预测不
 
 技术异常不等同于模型质量不合格：校验错误、GPU 失败、LPIPS 缺权重等记为运行失败。
 有效前景少于 16 像素、SSIM 裁剪小于 11×11、LPIPS 裁剪小于 64×64 均明确失败，不静默放大或跳过。
-显式 --skip-lpips 的部分评测记录缺测，不能通过 LPIPS 门槛。
+显式 --skip-lpips／--skip-ed-r 的部分评测记录缺测，不能通过相应指标门槛（crop_lpips_max／ed_r_max）。
+ED-R 默认要求已通过 prepare-ed-r 准备的官方权重和 SHA256 清单；缺权重直接失败，不静默改用其他主干。
 相同图像的 PSNR 正无穷使用 null + fg_psnr_identical=true 表示，不能当作缺测或 0 分。
 
 ## 7. 批量执行和交付记录

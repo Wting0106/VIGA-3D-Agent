@@ -15,7 +15,8 @@ import numpy as np
 
 from . import PROTOCOL
 from .cameras import load_cameras, prepare
-from .metrics import LPIPS, evaluate_view, summarize
+from .metrics import CORE_METRICS, LPIPS, evaluate_view, summarize
+from .embedding import EDR, prepare_weights
 from .provenance import resolve_profile, verify_views
 
 HERE = Path(__file__).resolve().parent
@@ -38,7 +39,7 @@ def load_case(path):
     config = tomllib.loads(path.read_text())
     if config.get('lighting') != 'BAKED':
         raise ValueError('Set lighting="BAKED"; this evaluator compares baked PLY appearance, not relit meshes')
-    for key in ['camera', 'baked_ply', 'metadata', 'bake_report', 'blender', 'spirula_path', 'lpips_cache']:
+    for key in ['camera', 'baked_ply', 'metadata', 'bake_report', 'blender', 'spirula_path', 'lpips_cache', 'ed_r_model']:
         if config.get(key):
             config[key] = str((path.parent / config[key]).resolve())
     for key in ['baked_ply', 'blender']:
@@ -91,7 +92,7 @@ def load_case(path):
 def gates(records, thresholds):
     if not thresholds:
         return {'status': 'not_configured', 'note': 'Measurements only; no calibrated acceptance thresholds supplied'}
-    allowed = {'fg_psnr_db', 'fg_mae', 'crop_ssim', 'crop_lpips', 'mask_iou', 'boundary_iou',
+    allowed = {'fg_psnr_db', 'fg_mae', 'crop_ssim', 'crop_lpips', 'ed_r', 'mask_iou', 'boundary_iou',
                'foreground_precision', 'foreground_recall', 'outside_alpha_per_gt_area'}
     violations = []
     for name, threshold in thresholds.items():
@@ -103,7 +104,8 @@ def gates(records, thresholds):
             value = record[key]
             if key == 'fg_psnr_db' and record['fg_psnr_identical']:
                 value = math.inf
-            failed = value is None or (value < threshold if direction == 'min' else value > threshold)
+            infinite_psnr = key == 'fg_psnr_db' and record['fg_psnr_identical']
+            failed = value is None or (not infinite_psnr and not math.isfinite(value)) or (value < threshold if direction == 'min' else value > threshold)
             if failed:
                 violations.append({'view': record['index'], 'split': record['split'],
                                    'threshold': name, 'limit': threshold, 'actual': record[key]})
@@ -116,6 +118,29 @@ def write_report(folder, report):
         writer = csv.DictWriter(stream, fieldnames=list(report['per_view'][0]))
         writer.writeheader()
         writer.writerows(report['per_view'])
+    def display(value, infinite=False):
+        return '+∞' if infinite else ('N/A' if value is None else f'{value:.4f}')
+    headings = ''.join(f'<th>{label}</th>' for _, label, _ in CORE_METRICS)
+    overview = ('<h2>核心指标 / Core metrics</h2><table><tr><th></th>'
+                '<th colspan="3">渲染质量</th><th>语义／结构特征</th><th colspan="2">轮廓</th></tr>'
+                '<tr><th>Split / view</th>'+headings+'</tr>')
+    for split, group in report['summary'].items():
+        if not group['views']:
+            overview += f'<tr><td>{split}</td><td colspan="6">No views / 不可评价</td></tr>'
+            continue
+        for statistic in ['mean', 'worst']:
+            cells = ''
+            for key, _, _ in CORE_METRICS:
+                item = group['metrics'][key]
+                note = f" ({item.get('measured_views', 0)}/{group['views']})"
+                cells += '<td>'+display(item.get(statistic), item.get(statistic+'_is_infinite', False))+note+'</td>'
+            overview += f'<tr><td>{split} {statistic}</td>{cells}</tr>'
+    for record in report['per_view']:
+        cells = ''.join('<td>'+display(record[key], key == 'fg_psnr_db' and record['fg_psnr_identical'])+'</td>'
+                        for key, _, _ in CORE_METRICS)
+        overview += f'<tr><td>{html.escape(record["split"])} / {record["index"]}</td>{cells}</tr>'
+    overview += '</table><p>PSNR/SSIM/LPIPS：渲染外观；ED-R：前景语义特征；IoU：投影轮廓。'
+    overview += '括号为有效测量数/视图数；N/A 表示缺测。ED-R 独立裁剪，不能衡量位置或尺寸误差。</p>'
     rows = []
     for record in report['per_view']:
         i = record['index']
@@ -127,15 +152,19 @@ def write_report(folder, report):
         condition += f'<figure><img src="views/{i:03d}/prediction_composite.png"><figcaption>Same-camera baked PLY</figcaption></figure></div>'
         rows.append(f'<h2>View {i}: {html.escape(record["split"])}</h2>{condition}<div>{images}</div><pre>'
                     +html.escape(json.dumps(record, indent=2))+'</pre>')
+        if record['ed_r_status'] == 'measured':
+            rows.append(f'<div><figure><img src="views/{i:03d}/ed_r_gt.png"><figcaption>ED-R GT crop</figcaption></figure>'
+                        f'<figure><img src="views/{i:03d}/ed_r_prediction.png"><figcaption>ED-R prediction crop</figcaption></figure></div>')
     (folder/'report.html').write_text('<!doctype html><meta charset="utf-8"><title>VIGA asset benchmark</title>'
         '<style>body{font:15px system-ui;margin:30px}div{display:flex;gap:10px}figure{margin:0;width:32%}'
-        'img{width:100%}pre{background:#eee;padding:15px;white-space:pre-wrap}</style>'
+        'img{width:100%}pre{background:#eee;padding:15px;white-space:pre-wrap}'
+        'table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:8px}</style>'
         '<h1>Post-production baked asset evaluation</h1><pre>'
         +html.escape(json.dumps({k:report[k] for k in ['protocol', 'input_profile', 'input_provenance', 'camera_status', 'acceptance', 'limitations']}, indent=2))
-        +'</pre>'+''.join(rows))
+        +'</pre>'+overview+''.join(rows))
 
 
-def evaluate(path, output, skip_lpips=False, timeout=1800):
+def evaluate(path, output, skip_lpips=False, timeout=1800, skip_ed_r=False):
     config, views, options, hashes = load_case(path)
     output = Path(output).resolve()
     # Never write to input/final directories, nor overwrite an old evaluation.
@@ -145,6 +174,7 @@ def evaluate(path, output, skip_lpips=False, timeout=1800):
     output.mkdir(parents=True, exist_ok=False)
     try:
         network = None if skip_lpips else LPIPS(config.get('lpips_cache', HERE.parents[1]/'.benchmark-cache'))
+        embedding = None if skip_ed_r else EDR(config.get('ed_r_model', HERE.parents[1]/'.benchmark-cache/ed-r-dinov3'))
         snapshot = output/'source'
         snapshot.mkdir()
         for p in HERE.glob('*.py'):
@@ -163,7 +193,7 @@ def evaluate(path, output, skip_lpips=False, timeout=1800):
         if process.returncode or any(s in log for s in ['vkCreateInstance failed', 'GPU allocation failed', 'out of GPU memory']):
             raise RuntimeError('Actual Gaussian renderer failed; see render.log')
         renderer = json.loads((output/'render_report.json').read_text())
-        records = [evaluate_view(view, Path(view['prepared'])/'prediction.png', options, network) for view in prepared]
+        records = [evaluate_view(view, Path(view['prepared'])/'prediction.png', options, network, embedding) for view in prepared]
         changed = [p for p, value in hashes.items() if digest(p) != value]
         if changed:
             raise RuntimeError('Input changed during evaluation: '+str(changed))
@@ -172,6 +202,9 @@ def evaluate(path, output, skip_lpips=False, timeout=1800):
             appearance='actual_baked_gaussian_ply_no_relighting', metric_options=options,
             color_space='sRGB; fixed Standard transfer, exposure=0; no GT-driven color/lighting correction',
             lpips=network.versions if network else {'status': 'explicitly_skipped'},
+            ed_r=embedding.versions if embedding else {'status': 'explicitly_skipped'},
+            metric_completeness='complete' if all(r[key] is not None or
+                (key == 'fg_psnr_db' and r['fg_psnr_identical']) for r in records for key, _, _ in CORE_METRICS) else 'partial',
             renderer=renderer, summary=summarize(records), per_view=records,
             acceptance=gates(records, config.get('thresholds', {})), inputs_unchanged=True,
             limitations=['Native calibration and tracked box poses are used as supplied, not independently re-calibrated.',
@@ -202,18 +235,24 @@ def main():
     batch.add_argument('--output', required=True)
     for command in [run, batch]:
         command.add_argument('--skip-lpips', action='store_true', help='Explicitly omit LPIPS and mark it unavailable')
+        command.add_argument('--skip-ed-r', action='store_true', help='Explicitly omit ED-R and mark evaluation partial')
         command.add_argument('--timeout', type=int, default=1800)
     weights = sub.add_parser('prepare-lpips', help='Explicitly download pretrained AlexNet; evaluation itself is offline')
     weights.add_argument('--cache', required=True)
+    ed_weights = sub.add_parser('prepare-ed-r', help='Download official gated DINOv3 weights after HF access is granted')
+    ed_weights.add_argument('--model-dir', required=True)
+    ed_weights.add_argument('--revision', default='main', help='HF revision; file SHA256 recorded for offline evaluation')
     args = parser.parse_args()
     if args.command == 'prepare-lpips':
         LPIPS(args.cache, download=True)
+    elif args.command == 'prepare-ed-r':
+        prepare_weights(args.model_dir, args.revision)
     elif args.command == 'inspect':
         config, views, options, hashes = load_case(args.config)
         print(json.dumps(dict(input_profile=config['profile'], input_provenance=config['input_provenance'],
                               views=views, metric_options=options, input_hashes=hashes), indent=2))
     elif args.command == 'evaluate':
-        report = evaluate(args.config, args.output, args.skip_lpips, args.timeout)
+        report = evaluate(args.config, args.output, args.skip_lpips, args.timeout, args.skip_ed_r)
         return int(report['acceptance']['status'] == 'failed')
     else:
         root = Path(args.output).resolve()
@@ -223,13 +262,26 @@ def main():
         records = []
         for path in args.configs:
             try:
-                report = evaluate(path, root/Path(path).stem, args.skip_lpips, args.timeout)
-                records.append(dict(config=path, status=report['status'], acceptance=report['acceptance']['status']))
+                report = evaluate(path, root/Path(path).stem, args.skip_lpips, args.timeout, args.skip_ed_r)
+                row = dict(config=path, status=report['status'], acceptance=report['acceptance']['status'],
+                           protocol=report.get('protocol'), input_profile=report.get('input_profile'),
+                           camera_status=report.get('camera_status'),
+                           metric_completeness=report.get('metric_completeness', 'unknown'))
+                for split in ['reference', 'test']:
+                    group = report.get('summary', {}).get(split, {})
+                    row[split+'_views'] = group.get('views', 0)
+                    for key, _, _ in CORE_METRICS:
+                        item = group.get('metrics', {}).get(key, {})
+                        for statistic in ['mean', 'worst', 'worst_view', 'measured_views', 'missing_views', 'mean_is_infinite', 'worst_is_infinite']:
+                            row[f'{split}_{key}_{statistic}'] = item.get(statistic)
+                records.append(row)
             except Exception as exc:
                 records.append(dict(config=path, status='failed', error=str(exc)))
         save(root/'batch.json', records)
         with (root/'batch.csv').open('w', newline='') as stream:
-            writer = csv.DictWriter(stream, fieldnames=['config', 'status', 'acceptance', 'error'])
+            fields = list(dict.fromkeys(['config', 'status', 'acceptance', 'error', 'metric_completeness']+
+                                       [key for row in records for key in row]))
+            writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()
             writer.writerows(records)
         return int(any(r['status'] == 'failed' or r.get('acceptance') == 'failed' for r in records))

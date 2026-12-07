@@ -79,3 +79,23 @@ native-full-fov-check 为显式跳过 LPIPS 的部分验证；最终结果以 na
 
 原图版仍可用于**从原图生成且具有对应 source 记录的资产**。当前没有这样的已生成实例，
 因此不伪造第二个真实生成样例；原生相机投影及来源匹配由既有真实投影回归和原图 profile 回归覆盖。
+
+## v1.2：六项核心指标与 ED-R 接口验证
+
+使用同一 `cropped-conditions.toml`、同一交付 PLY 及四张条件图重新渲染。
+结果：`results/benchmark/track201-20261207/core-six-v1.2-partial/report.html`。
+
+| PSNR ↑ | SSIM ↑ | LPIPS ↓ | ED-R ↓ | mask IoU ↑ | boundary IoU ↑ |
+|---:|---:|---:|---:|---:|---:|
+| 14.8254 | 0.6508 | 0.6650 | 未测量 | 0.6243 | 0.0038 |
+
+这是 reference 均值；相机仍为 virtual_approximate，没有独立测试视图或合格阈值。
+轮廓带宽固定为原始 512×512 下的 2 像素，边缘错位对 boundary IoU 很敏感。
+ED-R 官方 DINOv3 ViT-H+ 权重下载返回 Hugging Face 401／GatedRepoError，
+故实际运行显式使用 `--skip-ed-r`，记录 `metric_completeness=partial`。
+不能将其称为完整六指标实测，也不能将 ED-R 缺测当作 0。
+获得模型访问权限并登录后，运行 README 的 prepare-ed-r，再以新输出目录运行完整评测。
+
+20 项 benchmark 回归通过，包括空预测不记零距离、独立裁剪的平移行为、忽略域、
+薄前景腐蚀缺测、CLS/register token 排除、Transformers DINOv3 接口及批量指标列。
+其中小型随机 DINOv3 仅用于离线接口测试，没有用于以上资产评分。

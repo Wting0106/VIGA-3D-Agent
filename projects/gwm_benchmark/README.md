@@ -8,7 +8,7 @@
 批量评估的统一口径见 [实例资产评测协议](../../docs/asset_evaluation_protocol.md)，
 包含相机约定、指标默认值、来源与测试集要求、异常处理及判定规则。
 
-## 两套匹配协议（v1.1）
+## 两套匹配协议（v1.2）
 
 | 建模输入 | 评测 profile | 评测照片／Mask | 相机 |
 |---|---|---|---|
@@ -41,8 +41,23 @@ python3 -m venv .venv-benchmark
 .venv-benchmark/bin/python -m projects.gwm_benchmark prepare-lpips --cache .benchmark-cache
 ```
 
-最后一步显式下载预训练 AlexNet（约 233 MiB）。LPIPS 使用 alex、v0.1、ImageNet 预训练主干、CPU。
+上述最后一步显式下载预训练 AlexNet（约 233 MiB）。LPIPS 使用 alex、v0.1、ImageNet 预训练主干、CPU。
 评测过程不联网、不使用随机特征代替预训练 LPIPS。缓存、虚拟环境均不提交 Git。
+ED-R 需另行准备官方 DINOv3 ViT-H+ 权重（较大的模型，CPU 推理比 LPIPS 慢）：
+
+```bash
+# 先在模型页申请访问并接受许可，再在自己的终端登录 Hugging Face。
+.venv-benchmark/bin/hf auth login
+.venv-benchmark/bin/python -m projects.gwm_benchmark prepare-ed-r \
+  --model-dir .benchmark-cache/ed-r-dinov3
+```
+
+模型页：https://huggingface.co/facebook/dinov3-vith16plus-pretrain-lvd1689m 。
+`prepare-ed-r` 保存权重清单及 SHA256；可用 `--revision <HF commit>` 固定下载版本。
+配置 `ed_r_model` 指向下载目录；省略则使用仓库 `.benchmark-cache/ed-r-dinov3`。
+评测离线校验并加载这些权重，不使用 DINOv2、CLIP 或随机初始化替代 ED-R。
+仅有本地权重文件时，也应通过 `prepare-ed-r` 完成官方缓存／校验清单准备。
+
 另需 Blender 5.3 和 Spirula Render；`spirula_path` 指向包含 `spirula_render` 的父目录。
 Spirula 需要可用的 GPU／Vulkan；沙箱禁止 GPU 时需要在有 GPU 权限的执行环境运行。
 
@@ -122,6 +137,7 @@ T_asset_camera = inverse(T_world_box × T_box_asset) × T_world_camera
   --configs /path/to/a.toml /path/to/b.toml --output /path/to/results/benchmark/batch-001
 ```
 
+`--skip-ed-r` 明确跳过 ED-R；缺权重但未加该参数时直接失败。
 `--skip-lpips` 只用于显式的部分评测；报告记录 `explicitly_skipped`，任何 LPIPS 门槛均不会通过。
 LPIPS 裁剪尺寸必须至少 64×64；小于此尺寸明确失败，需保留原分辨率／采集更清晰的照片，不能静默放大。
 
@@ -135,10 +151,21 @@ LPIPS 裁剪尺寸必须至少 64×64；小于此尺寸明确失败，需保留�
 | `fg_psnr_db`、`fg_mae` | 只在 M∩V 内计算预测与 GT 的误差，**包含漏掉的部件**，不取预测／GT 交集 |
 | `crop_ssim` | GT 包围框加固定比例留边；两图相同裁剪，11×11 sigma=1.5 高斯窗口、总体协方差、valid window 平均 |
 | `crop_lpips` | 同一裁剪图上的标准 alex-v0.1 LPIPS；不是严格 masked LPIPS |
+| `ed_r` | DINOv3 ViT-H+ 最后一层前景 patch token 均值向量的余弦距离；分别按前景方框留边 5% 裁剪到 256×256，GT 先用 11×11 椭圆腐蚀；排除 CLS/register tokens |
 | `mask_iou` | 在 V 内比较 A≥阈值 与 M 的交并比 |
 | `foreground_precision/recall` | 交集／预测面积、交集／GT 面积；空预测 precision 为 0 |
 | `boundary_iou` | 两张 Mask 各自内部轮廓带（原 Mask 减腐蚀 Mask）的交并比，带宽由配置固定 |
 | `outside_alpha_per_gt_area` | GT 膨胀容差带外的 Alpha 总量／有效 GT 面积；可大于 1 |
+
+六项核心指标按图中三组展示：PSNR／SSIM／LPIPS（渲染质量），ED-R（语义特征），
+mask IoU／boundary IoU（投影轮廓）。保留 MAE、precision／recall、Alpha 残留作为辅助指标。
+
+ED-R 算法依据 [NVIDIA Asset Harvester 官方实现](https://github.com/NVIDIA/asset-harvester/blob/main/benchmark/embedding_metrics.py)。
+本协议是 `asset-harvester-style-ed-r-v1`：固定灰背景、有效域／ignore 处理和缺失值策略沿用本工具，
+不宣称与其原始榜单完全可比。尤其空预测、GT 腐蚀后为空、patch 前景为空时输出 null 和原因，
+**不会沿用上游空前景返回 0 的行为**。ED-R 独立裁剪消除了部分位置／尺度差异，
+只能辅助判断实例视觉特征，不能替代同相机的 IoU 或证明几何正确。
+每次保存 `ed_r_gt/prediction.png` 和对应 Mask，便于核查真实特征输入。
 
 裁剪之外的漂浮物由全画幅轮廓／残留指标检查，不在 LPIPS 内隐藏后宣称没有漂浮物。
 忽略区域在两张感知指标输入中均填同一背景，仍有窗口／感受野边界效应，协议保持固定。
@@ -163,9 +190,11 @@ eval-001/
     crop_gt.png, crop_prediction.png, silhouette_overlay.png
 ```
 
+HTML 六列表格和逐视图 CSV 展示核心指标；batch.csv 记录 reference／test 的六项均值、最差值、最差视角及测量／缺测数量。
 reference／test 各自汇总均值、最差值、最差视角；没有测试图明确为 `not_available`。
+缺测的指标不参与均值，但保留缺测数；`metric_completeness=partial` 时不能称为完整六项评测。
 默认只测量，`acceptance=not_configured`，不替用户发明合格阈值。
-可在 `[thresholds]` 配置 `mask_iou_min`、`fg_psnr_db_min`、`crop_lpips_max` 等门槛；
+可在 `[thresholds]` 配置 `mask_iou_min`、`fg_psnr_db_min`、`crop_lpips_max`、`ed_r_max` 等门槛；
 所有视角分别检查，违规视角和数量保留在 violations 中。不同物体类别、遮挡情况先用人工样本校准。
 GPU／渲染失败会保留 `failure.json` 和日志，不会把插件失败后写出的空白图当作有效结果。
 输入文件在运行前后逐一 SHA256 检查；源模型、照片、相机和生产验收状态保持只读。
