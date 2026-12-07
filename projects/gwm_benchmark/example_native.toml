@@ -1,0 +1,28 @@
+# Paths resolve relative to THIS file. Replace placeholders with your completed asset.
+camera = "/path/to/native/input_views/camera.json"
+baked_ply = "/path/to/completed-run/final/asset.ply"
+metadata = "/path/to/completed-run/final/metadata.json"
+lighting = "BAKED"
+camera_axes = "opencv"
+blender = "/Applications/Blender.app/Contents/MacOS/Blender"
+spirula_path = "/path/to/Blender/extensions/user_default"
+lpips_cache = "../../.benchmark-cache"
+# 0 preserves the original dimensions; any downsampling is logged in each K/size.
+max_side = 0
+# Declare provenance explicitly. Only label views never used in generation as test.
+splits = ["reference", "reference", "test", "test"]
+# asset_to_box is read from metadata; override only using an independently known transform.
+# asset_to_box = [[0,-1,0,0],[1,0,0,0],[0,0,1,-0.5],[0,0,0,1]]
+# Optional source-resolution ignore masks: WHITE = occluder/unknown; empty = none.
+# ignore_masks = ["", "", "occluder_02.png", ""]
+
+[metrics]
+background = [0.5, 0.5, 0.5]
+alpha_threshold = 0.5
+crop_padding = 0.1
+boundary_radius = 2
+
+# No universal pass thresholds. Add calibrated limits if appropriate:
+# [thresholds]
+# mask_iou_min = 0.8
+# crop_lpips_max = 0.3

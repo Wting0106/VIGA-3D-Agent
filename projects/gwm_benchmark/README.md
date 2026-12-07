@@ -1,0 +1,148 @@
+# VIGA 建模后的独立资产评测
+
+入口：`python -m projects.gwm_benchmark`。在 **VIGA-3D-Agent 仓库根目录**执行。
+评测读取生产完成的 **BAKED Gaussian PLY**，使用条件照片对应的固定相机渲染，再对参考 RGB／Mask
+计算指标。不调用生成模型，不修改 VIGA 生成流程、资产、相机、材质、曝光或原有人工审核状态。
+这不是 Artisan 的原始排行榜协议，也不依赖 GT Mesh。
+
+## 安装
+
+Host Python 3.11+，与 Blender 的内置 Python 分开：
+
+```bash
+python3 -m venv .venv-benchmark
+.venv-benchmark/bin/python -m pip install -r requirements/requirement_gwm_benchmark.txt
+.venv-benchmark/bin/python -m projects.gwm_benchmark prepare-lpips --cache .benchmark-cache
+```
+
+最后一步显式下载预训练 AlexNet（约 233 MiB）。LPIPS 使用 alex、v0.1、ImageNet 预训练主干、CPU。
+评测过程不联网、不使用随机特征代替预训练 LPIPS。缓存、虚拟环境均不提交 Git。
+另需 Blender 5.3 和 Spirula Render；`spirula_path` 指向包含 `spirula_render` 的父目录。
+Spirula 需要可用的 GPU／Vulkan；沙箱禁止 GPU 时需要在有 GPU 权限的执行环境运行。
+
+## 每个资产一个配置
+
+复制本目录 `example_native.toml` 到自己的评测配置位置，填写真实路径。所有相对路径相对于配置文件。
+
+必需输入：
+
+- `camera`：原生照片目录的 `camera.json`，以及其中引用的 RGB 和二值实例 Mask（0/255）。
+- `baked_ply`：最终烘焙 Gaussian PLY，不能是普通网格 PLY 或未烘焙源 Mesh。
+- `metadata`：GWM 生产流程的最终 metadata，包含 `export.lighting=BAKED`、PLY SHA256、
+  `coordinates.asset_to_box_matrix`。SHA256 必须与实际 PLY 一致。
+- `camera_axes="opencv"`：明确确认原生相机为 +X 右、+Y 下、+Z 前。
+- `splits`：每一视角的 `reference` 或 `test`。缺省全部为 reference；不能将生成阶段用过的照片标为 test。
+
+旧资产没有新 metadata 时，可用 `bake_report`（必须含 `lighting=BAKED`）和
+`baked_ply_sha256` 作为烘焙溯源，并显式填写 `asset_to_box`。不根据形状猜轴向或缩放来提高分数。
+自定义模型坐标必须提供正确的刚体映射；不支持在评测时缩放资产。
+
+原生相机格式支持：
+
+```text
+frame_filenames, mask_filenames, image_sizes: 每视角文件与 [宽,高]
+camera_models: KANNALA_BRANDT 或 PINHOLE
+camera_intrinsics: [fx,fy,cx,cy,k1,k2,k3,k4,0]（KB）
+                   [fx,fy,cx,cy,k1,k2,p1,p2,k3]（PINHOLE）
+camera_to_world, obj_to_world: 逐视角 4x4 刚体矩阵
+transform_convention: 声明矩阵将 local coordinates to world
+```
+
+相机到资产坐标的变换严格为：
+
+```text
+T_asset_camera = inverse(T_world_box × T_box_asset) × T_world_camera
+```
+
+源 Box 原点、轴向及跟踪位姿由数据提供方负责确认。相机校准和 Box 跟踪误差仍会进入分数；
+“native_fixed”表示固定使用所给标定，不代表本工具独立证明了标定准确。
+
+## 去畸变与固定相机
+
+1. KB 使用 theta 多项式，PINHOLE 使用 Brown–Conrady 畸变。
+2. 从原图边界的标定射线确定完整视野的透视画布；新 K **不读取物体掩码，不做任何轮廓拟合**。
+   不能直接沿用鱼眼 K 去畸变，否则边缘实例可能落出画布。不能用一个前向透视画布表示的 FOV 明确拒绝。
+3. RGB 双线性采样，Mask／ignore mask 最近邻采样。去畸变后无效区域不计分。
+4. 默认保留原始宽高。可设置 `max_side` 下采样，逐视角记录实际 K 与输出尺寸；不同分辨率得分不可混比。
+5. Blender 相机考虑 fx≠fy、非居中主点、横／竖画幅和像素中心。
+   Spirula 0.13.1 原生主点转换与 Blender 有差异，因此运行时提供固定 K 适配；不修改外部插件。
+6. 直接回读 PLY，关闭重打光、景深、额外世界灯光和合成器；Standard、曝光 0、gamma 1。
+   **烘焙不等于反演了真实照片照明**，这里测的是交付资产已经烘焙的最终外观，不用 GT 颜色重新拟合它。
+
+现有裁剪版虚拟相机也可做诊断：使用真正与裁剪 RGB 匹配的 camera.json，加 `allow_virtual=true`。
+只采用原始 FOV／方向／距离，不读取生产流程的 `camera_registration.json`；报告标为 `virtual_approximate`。
+明确带 `reference_only`／`not_valid_for_native_images` 的裁剪参数禁止与原生 RGB 混用。
+
+## 执行
+
+```bash
+# 只校验文件、烘焙来源、哈希和相机变换；不渲染
+.venv-benchmark/bin/python -m projects.gwm_benchmark inspect --config /path/to/case.toml
+
+# 独立输出目录必须尚不存在，且不能位于资产 final/ 内
+.venv-benchmark/bin/python -m projects.gwm_benchmark evaluate \
+  --config /path/to/case.toml --output /path/to/results/benchmark/instance/eval-001
+
+# 多实例串行评测；某实例失败后保留错误并继续下一实例
+.venv-benchmark/bin/python -m projects.gwm_benchmark batch \
+  --configs /path/to/a.toml /path/to/b.toml --output /path/to/results/benchmark/batch-001
+```
+
+`--skip-lpips` 只用于显式的部分评测；报告记录 `explicitly_skipped`，任何 LPIPS 门槛均不会通过。
+LPIPS 裁剪尺寸必须至少 64×64；小于此尺寸明确失败，需保留原分辨率／采集更清晰的照片，不能静默放大。
+
+## 指标口径
+
+所有 RGB 指标使用 sRGB 0..1。`M` 为 GT 掩码，`A` 为渲染 Alpha，`V` 为去畸变有效域减去 ignore mask。
+预测图用自己的 Alpha 合成到固定灰背景；GT 用参考掩码合成到同一背景。
+
+| 指标 | 定义 |
+|---|---|
+| `fg_psnr_db`、`fg_mae` | 只在 M∩V 内计算预测与 GT 的误差，**包含漏掉的部件**，不取预测／GT 交集 |
+| `crop_ssim` | GT 包围框加固定比例留边；两图相同裁剪，11×11 sigma=1.5 高斯窗口、总体协方差、valid window 平均 |
+| `crop_lpips` | 同一裁剪图上的标准 alex-v0.1 LPIPS；不是严格 masked LPIPS |
+| `mask_iou` | 在 V 内比较 A≥阈值 与 M 的交并比 |
+| `foreground_precision/recall` | 交集／预测面积、交集／GT 面积；空预测 precision 为 0 |
+| `boundary_iou` | 两张 Mask 各自内部轮廓带（原 Mask 减腐蚀 Mask）的交并比，带宽由配置固定 |
+| `outside_alpha_per_gt_area` | GT 膨胀容差带外的 Alpha 总量／有效 GT 面积；可大于 1 |
+
+裁剪之外的漂浮物由全画幅轮廓／残留指标检查，不在 LPIPS 内隐藏后宣称没有漂浮物。
+忽略区域在两张感知指标输入中均填同一背景，仍有窗口／感受野边界效应，协议保持固定。
+完全相同图像的 PSNR 为正无穷，JSON 使用 null 加 `fg_psnr_identical=true`，不是缺失测量。
+
+可见掩码不提供隐藏部分的 GT。若有邻近物体遮挡，请显式提供源图尺寸的 `ignore_masks`，
+白色代表遮挡／未知区域；否则轮廓和残留指标按“物体外部为已知背景”假设解释。
+截断图只能评价可见内容，不能据此证明资产完整。不要把低轮廓分数直接等同为模型几何错误。
+
+## 输出与门槛
+
+```text
+eval-001/
+  report.html, report.json, per_view.csv
+  input_hashes.json, render_job.json, render_report.json, render.log
+  source/                         # 本次评测代码快照、配置
+  views/000/
+    gt.png, mask.png, valid.png    # 校正后的实际评测输入
+    prediction.png                # 实际烘焙 PLY 的同视角 RGBA
+    gt_composite.png, prediction_composite.png
+    crop_gt.png, crop_prediction.png, silhouette_overlay.png
+```
+
+reference／test 各自汇总均值、最差值、最差视角；没有测试图明确为 `not_available`。
+默认只测量，`acceptance=not_configured`，不替用户发明合格阈值。
+可在 `[thresholds]` 配置 `mask_iou_min`、`fg_psnr_db_min`、`crop_lpips_max` 等门槛；
+所有视角分别检查，违规视角和数量保留在 violations 中。不同物体类别、遮挡情况先用人工样本校准。
+GPU／渲染失败会保留 `failure.json` 和日志，不会把插件失败后写出的空白图当作有效结果。
+输入文件在运行前后逐一 SHA256 检查；源模型、照片、相机和生产验收状态保持只读。
+评测不生成新模型，不替代原生产运行要求的 `final/row.mp4`，也不覆盖该视频。
+
+## 验证
+
+```bash
+.venv-benchmark/bin/python -m unittest projects.gwm_benchmark.test_benchmark -v
+blender -b --factory-startup --python-exit-code 1 -P projects/gwm_benchmark/blender_checks.py
+blender -b --factory-startup --python-exit-code 1 -P projects/gwm_benchmark/gaussian_checks.py -- /parent/of/spirula_render
+```
+
+单元回归覆盖坐标变换、鱼眼射线、输入拒绝、漏部件、漂浮物、遮挡排除及无测试图语义；
+Blender 回归独立检查 12 个非方形／非居中／旋转相机投影，Gaussian 回归验证实际光栅器半像素约定。

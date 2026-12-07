@@ -148,3 +148,10 @@ If you find this project useful for your research, please consider citing:
 The `GWM_asset` branch adds a production adapter without replacing the original VIGA entry point.
 For RGB + instance mask + Harvester virtual-camera inputs, start with
 [the GWM usage guide](projects/gwm_asset/README.md).
+
+## Independent post-production benchmark
+
+The `benchmarn` branch adds a separate evaluator for completed, baked Gaussian assets.
+It supports fixed native pinhole/fisheye cameras, reference-image rectification,
+RGB/perceptual and silhouette metrics, and sequential batch reports without modifying production assets.
+See [the benchmark guide](projects/gwm_benchmark/README.md).
