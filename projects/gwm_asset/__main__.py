@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from .data import read_input, save, sha256
+from .delivery import compact_run, metadata_path
 
 
 def parser():
@@ -19,6 +20,7 @@ def parser():
     sources.add_argument('--batch-root', help='Discover input_views/camera.json below this directory; sequential execution')
     run.add_argument('--results-root', required=True)
     run.add_argument('--resume', help='Resume an incomplete run with unchanged inputs/settings')
+    run.add_argument('--keep-intermediates', action='store_true', help='Debug only: retain completed intermediate files; default leaves only final/')
     run.add_argument('--blender', default=os.getenv('BLENDER_BIN', '/Applications/Blender.app/Contents/MacOS/Blender'))
     run.add_argument('--splat-patch', required=True, help='Path to gs_patch package containing mesh_convert.py')
     run.add_argument('--spirula-path', required=True, help='Parent folder containing spirula_render package')
@@ -49,12 +51,17 @@ def parser():
     review.add_argument('--decision', choices=['approved', 'rejected'], required=True)
     review.add_argument('--reviewer', required=True)
     review.add_argument('--note', required=True)
+    compact = sub.add_parser('compact', help='Verify and remove intermediates from a completed run, leaving only final/')
+    compact.add_argument('--run', required=True)
     return p
 
 
 def main():
     p = parser()
     args = p.parse_args()
+    if args.command == 'compact':
+        print('COMPACTED', compact_run(args.run))
+        return 0
     if args.command == 'inspect':
         source, camera, views = read_input(args.input)
         l, w, h = camera['object_lwh']
@@ -62,7 +69,7 @@ def main():
         return 0
     if args.command == 'review':
         run = Path(args.run).resolve()
-        meta = json.loads((run / 'metadata.json').read_text())
+        meta = json.loads(metadata_path(run).read_text())
         if meta.get('status') not in {'human_review_pending', 'approved', 'rejected'}:
             raise ValueError('Run does not contain a completed review package')
         if args.decision == 'approved':
@@ -81,7 +88,8 @@ def main():
         if pending.exists():
             pending.unlink()
         meta['files'].pop('PENDING_HUMAN_REVIEW.txt', None)
-        save(run / 'metadata.json', meta)
+        if (run / 'metadata.json').exists():
+            save(run / 'metadata.json', meta)
         save(run / 'final/metadata.json', meta)
         print(args.decision, run)
         return 0
@@ -113,7 +121,7 @@ def main():
         for retry in range(args.budget_attempts):
             try:
                 run = run_instance(args, source)
-                state = json.loads((run / 'metadata.json').read_text())['status']
+                state = json.loads(metadata_path(run).read_text())['status']
                 summary.append({'input': str(source), 'run': str(run), 'status': state})
                 break
             except Exception as exc:

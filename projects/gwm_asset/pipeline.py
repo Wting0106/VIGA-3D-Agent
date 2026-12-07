@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 from . import prompts
 from .client import Client, image, text, validate_code
 from .data import allocate, metadata, read_input, safe_category, save, sha256
+from .timing import measure, export_timings
 
 HERE = Path(__file__).resolve().parent
 
@@ -26,14 +27,15 @@ def worker(args, run, name, job, script='blender_worker.py'):
         log.rename(log.with_name(log.stem + '.' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '.log'))
     command = [args.blender, '-b', '--factory-startup', '--python-exit-code', '1',
                '-P', str(run / 'output/source' / script), '--', str(path)]
-    with log.open('w') as f:
-        result = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, timeout=args.blender_timeout)
-    if result.returncode:
-        raise RuntimeError(f'Blender {name} failed; see {log}')
-    if job.get('mode') in {'ply', 'insert'}:
-        output_log = log.read_text(errors='replace')
-        if any(message in output_log for message in ['vkCreateInstance failed', 'GPU allocation failed', 'out of GPU memory']):
-            raise RuntimeError(f'Gaussian renderer could not initialize the GPU; see {log}')
+    with measure(run / 'output/timings.jsonl', 'blender.' + job.get('mode', script.removesuffix('.py')), job=name):
+        with log.open('w') as f:
+            result = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, timeout=args.blender_timeout)
+        if result.returncode:
+            raise RuntimeError(f'Blender {name} failed; see {log}')
+        if job.get('mode') in {'ply', 'insert'}:
+            output_log = log.read_text(errors='replace')
+            if any(message in output_log for message in ['vkCreateInstance failed', 'GPU allocation failed', 'out of GPU memory']):
+                raise RuntimeError(f'Gaussian renderer could not initialize the GPU; see {log}')
 
 
 def require_boolean(value, keys):
@@ -112,9 +114,11 @@ def run_instance(args, source):
     # Stable source identity is kept separate from reviewed semantic category.
     instance_name = safe_category(instance_name).replace('_', '-')
     run = Path(args.resume).resolve() if args.resume else allocate(args.results_root, instance_name)
+    if args.resume and not (run / 'run.json').exists():
+        raise ValueError('Completed final-only packages cannot be resumed; create a new run')
     meta_path = run / 'metadata.json'
     print('RUN', run, flush=True)
-    public_config = {k: v for k, v in vars(args).items() if k not in {'credential_file', 'resume'}}
+    public_config = {k: v for k, v in vars(args).items() if k not in {'credential_file', 'resume', 'keep_intermediates'}}
     previous_config = None
     if args.resume:
         recorded = json.loads((run / 'run.json').read_text())['config']
@@ -149,7 +153,8 @@ def run_instance(args, source):
         save(history, previous)
     save(meta_path, meta)
     try:
-        source, camera, all_views = read_input(raw)
+        with measure(run / 'output/timings.jsonl', 'input_validation'):
+            source, camera, all_views = read_input(raw)
         if args.resume:
             old_camera = run / 'output/reference/camera.json'
             if old_camera.exists() and sha256(old_camera) != sha256(source / 'camera.json'):
@@ -176,6 +181,7 @@ def run_instance(args, source):
             gate = json.loads(gate_path.read_text())
         else:
             client = Client(args)
+            client.timing_path = run / 'output/timings.jsonl'
             fields = {k: {'type': t} for k, t in [('decision', 'string'), ('selected_views', 'array'),
                       ('per_view', 'array'), ('category', 'string'), ('display_name', 'string'),
                       ('category_confidence', 'number'), ('appearance', 'object'),
@@ -211,6 +217,7 @@ def run_instance(args, source):
             print('SKIP', gate.get('reason_codes'), flush=True)
             return run
         client = Client(args)
+        client.timing_path = run / 'output/timings.jsonl'
         meta['category'] = safe_category(gate['category'])
         meta['display_name'] = gate['display_name']
         meta['category_confidence'] = gate['category_confidence']
@@ -234,6 +241,7 @@ def run_instance(args, source):
         accepted = None
         timeline = []
         for n in range(1, args.max_rounds + 1):
+            client.timing_context = {'round': n}
             folder = run / 'output/rounds' / str(n)
             folder.mkdir(exist_ok=True)
             print('STAGE modeling round', n, flush=True)
@@ -326,6 +334,7 @@ def run_instance(args, source):
         blend = accepted / 'asset.blend'
         before_hash = sha256(blend)
         print('STAGE baked 3DGS conversion', flush=True)
+        client.timing_context = {'accepted_round': meta['quality']['mesh']['round']}
         conversion = run / 'output/conversion'
         prior_review = run / 'output/ply_review/visual_review.json'
         retry_spacing = args.spacing
@@ -436,11 +445,18 @@ def run_instance(args, source):
         meta['quality']['scope'] = 'scene_validated' if args.scene else 'standalone_asset_only'
         meta['quality']['human_review'] = {'status': 'pending', 'note': 'Inspect reference_comparison.jpg, mesh_ply_comparison.jpg, row.mp4 and ply_turntable.mp4. Source Box accuracy and inferred surfaces require human judgment.'}
         (final / 'PENDING_HUMAN_REVIEW.txt').write_text('Candidate only. Automatic gates passed. Human review has NOT been performed.\n')
+        report = export_timings(run)
+        if report:
+            meta['timing'] = {k: v for k, v in report.items() if k != 'events'}
+            meta['timing']['details_file'] = 'timing.json'
         for p in sorted(final.iterdir()):
             if p.is_file() and p.name != 'metadata.json':
                 meta['files'][p.name] = {'path': p.name, 'bytes': p.stat().st_size, 'sha256': sha256(p)}
         save(meta_path, meta)
         save(final / 'metadata.json', meta)
+        if not getattr(args, 'keep_intermediates', False):
+            from .delivery import compact_run
+            compact_run(run)
         print('HUMAN_REVIEW_PENDING', final, flush=True)
         return run
     except Exception as exc:

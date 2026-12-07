@@ -7,6 +7,7 @@ import json
 import os
 from urllib.parse import urlsplit
 from pathlib import Path
+from .timing import measure
 
 
 def text(value):
@@ -21,6 +22,8 @@ def image(path):
 
 class Client:
     def __init__(self, args):
+        self.timing_path = None
+        self.timing_context = {}
         self.model = args.model
         self.url = args.api_base_url.rstrip('/') + '/responses'
         self.key = os.getenv('OPENAI_API_KEY')
@@ -30,6 +33,10 @@ class Client:
             raise ValueError('Set OPENAI_API_KEY or explicitly supply --credential-file')
 
     def ask(self, system, content, name, properties, required, tokens=5000):
+        with measure(self.timing_path, 'api.' + name, **self.timing_context):
+            return self._ask(system, content, name, properties, required, tokens)
+
+    def _ask(self, system, content, name, properties, required, tokens):
         properties = copy.deepcopy(properties)
         for schema in properties.values():
             if schema.get('type') == 'array':

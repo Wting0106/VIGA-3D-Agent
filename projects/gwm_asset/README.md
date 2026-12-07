@@ -145,6 +145,10 @@ BAKED 固定外观不保留随视角变化的真实镜面高光，也不是可�
 
 ## 输出和人工核验
 
+默认在全部自动检查和视频回读通过后清理中间结果，运行目录只剩 `final/`，`row.mp4` 位于其中。
+失败或尚未完成的运行保留中间数据供恢复；调试需要保留成功运行的中间数据时添加 `--keep-intermediates`。
+下面的完整树表示运行过程或调试保留模式：
+
 ```text
 results/viga/<来源实例>/<上海日期-运行号>/
   run.json
@@ -168,6 +172,16 @@ results/viga/<来源实例>/<上海日期-运行号>/
     row.mp4
     ply_turntable.mp4
     PENDING_HUMAN_REVIEW.txt
+```
+
+完成后实际保留的 `final/` 还包含 `timing.json`、`timing.md` 和 `modeling_history.zip`。
+追溯包仅保存每轮代码、简要决策、Prompt/配置和工具代码快照，不保存大量帧图、临时 Blend 或失败 PLY。
+每次迭代的真实画面已经进入 `row.mp4`；清理前校验成品哈希，清理后仍可人工批准或拒绝。
+完成且已清理的运行不能恢复；需要修改资产时新建运行。
+已有的成功运行也可清理：
+
+```bash
+python -m projects.gwm_asset compact --run /path/to/results/viga/instance/run
 ```
 
 仅通过全部自动门槛后生成 `final/` 核验包，状态为 `human_review_pending`。
@@ -210,6 +224,8 @@ Metadata v1 字段约定：
 | `export` | 烘焙参数、SH 阶数、点数、字节数、采样间距、预算尝试及版本 |
 | `files` | 交付相对文件名、实际字节数和 SHA256；不自哈希 metadata.json |
 | `status` / `errors` | `validating`、`skipped`、`failed`、`human_review_pending`、`approved`、`rejected` |
+| `storage` | 是否保留中间结果、代码追溯包、视频位置、能否恢复 |
+| `timing` | 各阶段累计耗时、活动/墙钟时间、完整 timing.json 位置 |
 
 颜色为照片观测属性，受曝光/照明影响，不声称是精确反照率；无法判断的属性填 `unknown`。
 `quality.input.per_view` 记录每张合格输入的清晰度、完整度、遮挡和外观信息判断，
@@ -238,6 +254,15 @@ Metadata v1 字段约定：
 `input_views/camera.json`。每个实例独立目录，skip/失败不会影响后续实例；最后写批次汇总。
 当前有意串行执行，避免多个 Blender/烘焙任务争用内存。
 
+建模默认最多 4 轮，`--max-rounds N` 可配置；通过验收即提前停止，未通过且到达上限则失败。
+未额外设置硬编码轮次上限。转换阶段的 `--budget-attempts` 默认为 3：
+每个转换候选最多 3 次字节预算尝试，渲染质量失败也受候选次数约束。
+单次 Blender 子进程默认超时 1800 秒；单次 API 请求超时 300 秒。这些不是整个实例的总时限。
+
+后续运行对输入校验、模型生成/验证、Blender 执行、烘焙转换、PLY 审核和视频生成记录真实阶段计时，
+恢复运行的尝试累计记录。`timing.json` 含 UTC 起止时间、状态和阶段秒数，`timing.md` 是阅读版。
+阶段活动耗时不包含人工等待和阶段之间未计时的本地整理；批量吞吐还受失败重试影响。
+
 恢复尚未完成的运行：在相同的单实例命令后添加 `--resume /path/to/run`。
 已记录的输入审核、生成代码、已完成的轮次渲染和导出会复用；参数或输入内容变化会拒绝恢复。
 唯一允许的参数变化是增加 `--max-rounds`，原配置另存历史记录，已有轮次不删除、不重新编号。
@@ -249,7 +274,7 @@ Metadata v1 字段约定：
 离线回归测试：
 
 ```bash
-python -m unittest projects.gwm_asset.test_pipeline -v
+python -m unittest projects.gwm_asset.test_pipeline projects.gwm_asset.test_delivery -v
 ```
 
 真实 Blender 回归（临时几何夹具，不生成生产实例）：
