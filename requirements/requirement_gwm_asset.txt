@@ -1,0 +1,3 @@
+# Host orchestration only. Blender has its own bundled numpy/bpy runtime.
+numpy>=1.24
+Pillow>=10

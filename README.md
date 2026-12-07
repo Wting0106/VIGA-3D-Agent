@@ -142,3 +142,9 @@ If you find this project useful for your research, please consider citing:
       url={https://arxiv.org/abs/2601.11109},
 }
 ```
+
+## GWM masked-instance asset pipeline
+
+The `GWM_asset` branch adds a production adapter without replacing the original VIGA entry point.
+For RGB + instance mask + Harvester virtual-camera inputs, start with
+[the GWM usage guide](projects/gwm_asset/README.md).
