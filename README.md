@@ -145,6 +145,22 @@ If you find this project useful for your research, please consider citing:
 
 ## GWM masked-instance asset pipeline
 
-The `GWM_asset` branch adds a production adapter without replacing the original VIGA entry point.
+The `main` branch includes the GWM production adapter merged from `GWM_asset`,
+while preserving the original VIGA entry point and generation tools.
 For RGB + instance mask + Harvester virtual-camera inputs, start with
 [the GWM usage guide](projects/gwm_asset/README.md).
+
+### Branches and generation entry points
+
+| Branch | Purpose |
+|---|---|
+| `main` | Primary development branch: GWM asset production and original VIGA generation. |
+| `viga` | Original VIGA baseline at `f83c58d`, retained for testing and comparison. |
+| `GWM_asset` | Retained source branch for the GWM production adapter. |
+| `benchmark` | Existing benchmark work, maintained separately. |
+
+On `main`, use `python -m projects.gwm_asset run ...` for the GWM asset pipeline.
+For original VIGA generation, continue using `python main.py --mode ...` or the
+existing `runners/` commands documented above. The merge preserves `main.py`,
+`agents/`, `tools/`, `models/`, `prompts/`, and `runners/` from the VIGA baseline.
+Switch to `viga` when a test requires the baseline without the GWM additions.
