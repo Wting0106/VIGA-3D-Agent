@@ -127,7 +127,10 @@ def convert(job):
               'bounds_semantics': 'Gaussian center bounds; finite splat support is checked by rendering',
               'finite_values': True, 'normalized_quaternions': True, 'budget_pass': True,
               'attempts': attempts, 'blender_version': bpy.app.version_string,
-              'splat_patch': str(addon), 'higher_sh_zero': True}
+              'splat_patch': str(addon), 'higher_sh_zero': True,
+              'sh_encoding': 'fixed_baked_dc_with_zero_higher_coefficients',
+              'ply_layout': {'format': 'binary_little_endian', 'scalar_type': 'float32',
+                             'property_count': width, 'properties': properties}}
     report['adapter_fixes'] = ['preserve evaluated polygon material indices across temp material-slot rebuild']
     (output / 'conversion.json').write_text(json.dumps(report, indent=2))
     print('CONVERSION_COMPLETE', n, ply.stat().st_size, flush=True)

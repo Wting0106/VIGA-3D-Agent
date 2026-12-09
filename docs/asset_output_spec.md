@@ -1,0 +1,143 @@
+# 最终资产输出规范
+
+本规范定义后续资产交付格式，优先于旧版检索 Metadata 和内部 Blender 坐标约定。
+适用于所有类别；车辆使用车头定义前向，其他物体使用其语义正面定义前向。
+输出规范不等于自动验收门槛，不恢复已取消的 PLY 视觉审核或失败重试。
+
+## 1. 3DGS PLY
+
+- 使用 Gaussian PLY，不得以普通网格顶点 PLY 代替。
+- 默认导出 **SH 3**：每个 RGB 通道包含 1 个零阶系数和 15 个高阶系数。
+- 编码为 `binary_little_endian 1.0`，每个顶点包含 62 个 `float32` 字段，按以下顺序保存：
+
+```text
+x, y, z
+nx, ny, nz
+f_dc_0, f_dc_1, f_dc_2
+f_rest_0 … f_rest_44
+opacity
+scale_0, scale_1, scale_2
+rot_0, rot_1, rot_2, rot_3
+```
+
+`f_rest` 按颜色通道排列：红色 15 项、绿色 15 项、蓝色 15 项。
+尺度存储为自然对数，不透明度存储为 logit；旋转四元数顺序为 `w, x, y, z`。
+字段结构与历史 `results/viga/lifting-bollard/20261202-001/final/asset_3dgs.ply` 一致，
+点数和系数取值随资产变化，不要求文件大小相同。
+
+当前固定烘焙外观允许高阶系数全部为零，颜色保存在 DC 中；必须在
+`metadata_raw.json` 如实记录 `sh_degree=3`、`higher_sh_zero` 和烘焙方式。
+补零只保证三阶存储结构兼容，不声称获得新的视角相关反射或高光。
+
+## 2. 最终资产坐标系
+
+| 项目 | 约定 |
+|---|---|
+| 坐标系 | 右手直角坐标系，`X × Y = Z` |
+| 上方向 | `+Y` |
+| 车头／语义正面方向 | `+Z` |
+| 横向 | X 轴，满足上述右手关系 |
+| 水平面 | XZ 平面 |
+| 地面参考 | `Y=0` |
+| 长度单位 | 米；1 个坐标单位表示 1 米 |
+| 原点 | 主要车体／主体在 XZ 平面内的中心在接地参考面上的投影 |
+| 默认偏航 | `default_yaw=0`，保留交付 PLY 中已校正的前向 |
+
+主体底部朝下，接地参考面为 `Y=0`。主体中心与地面应由建模几何或明确的主体范围确定，
+不能用少量离群高斯、渲染阴影或无限延伸的高斯尾部来定义地面。
+旋转对称或前向不可可靠判断的物体使用建模约定正面，并在 raw 记录前向定义及其限制。
+
+“车头朝 +Z”表示车辆的水平前进方向朝 +Z，不表示每个高斯的局部椭球方向都朝 +Z。
+旋转角度、图像中的左右与资产坐标轴的语义必须分别处理；不得直接把某张预览的水平轴当成资产 X 轴。
+
+插入系统的 yaw 使用弧度，绕 +Y 按右手定则旋转：
+
+```text
+Ry(θ) = [[ cosθ, 0, sinθ],
+         [    0, 1,    0],
+         [-sinθ, 0, cosθ]]
+```
+
+正 yaw 将 +Z 转向 +X。外部引擎采用不同上方向或手性时，必须显式转换。
+
+内部 Blender 可以继续使用 +Z 向上、−Y 为正面，但交付前必须转换真实 PLY 数据，
+不能只改 Metadata。该内部约定到最终约定的基础旋转为 `(x, y, z) → (x, z, −y)`；
+再按主体底部中心设置平移。位置和高斯四元数必须同步变换；非零高阶 SH 也须按相同旋转变换其基底。
+坐标变换、主体范围、最终尺寸和前向依据记录在 raw。
+
+## 3. PLY 预览
+
+```text
+final/previews/preview.png
+白底 · 512×512 · 水平 FOV 40° · 方位角 45° · 俯视角 12°
+```
+
+- 必须加载最终已规范化的实际 PLY 渲染，不能用 Blend／GLB 网格渲染代替。
+- 使用交付坐标，不为使画面看起来端正而额外旋转资产。
+- 方位角从 +Z 朝 +X 为正；45° 时相机位于主体的 +X、+Z 一侧。
+- 相机高于目标中心，向下看 12°；以主体包围盒中心为观察目标，移动相机距离使资产完整入画。
+- 使用 PLY 自带外观，关闭重新打光，保持曝光 0、gamma 1；不得通过每实例曝光修饰亮暗。
+- 这是交付可视化要求，不增加 PLY 视觉通过／失败门槛。`row.mp4` 继续记录真实建模轮次。
+
+## 4. 最终 metadata.json
+
+每个实例提供以下固定字段。`asset_id` 允许为空字符串，其余字段必须填写；
+无法可靠识别的材质或语义使用 `unknown`，不得猜测。完整过程、原始 ID、相机、尺寸来源、
+PLY 文件关联、哈希及限制继续保存在 `metadata_raw.json`，不丢失溯源信息。
+当精简版 `asset_id` 留空时，raw 保留内部唯一 ID，并显式记录两者对应的交付文件。
+
+下列为结构示例，不代表某个已有资产的实测结果：
+
+```json
+{
+  "asset_id": "",
+  "category": "safety_equipment",
+  "sub_category": "wheeled_fire_extinguisher",
+  "bbox_size": [0.51, 0.89, 0.51],
+  "ground_anchor": "bottom_face",
+  "default_yaw": 0.0,
+  "source": "harvester_data_training_split_v001/train/other-static/charging_pile__YR-M83-11939_20260918_030829__track_34/input_views",
+  "quality": "unreviewed",
+  "semantic_label": "wheeled_fire_extinguisher",
+  "display_name": "红色双轮推车式灭火器",
+  "appearance": {
+    "colors": ["red", "black", "gray"],
+    "shape": "upright_cylindrical_tank_on_two_wheels",
+    "material": "unknown",
+    "features": ["上部环形把手", "罐体侧面软管", "顶部浅灰色接头"]
+  }
+}
+```
+
+| 字段 | 填写约定 |
+|---|---|
+| `asset_id` | 字符串，允许为空；赋值时与 raw 的内部资产 ID 一致 |
+| `category` | 统一英文大类，不照搬错误的数据目录标签 |
+| `sub_category` | 具体物体类别，统一英文 snake_case |
+| `bbox_size` | **最终坐标系 `[X尺寸, Y尺寸, Z尺寸]`，即 `[宽, 高, 长]`，单位米**；记录规范化主体网格实际包围盒，不能直接抄输入 LWH；有效交付不得为 null |
+| `ground_anchor` | 固定为 `bottom_face`，放置参考为主体底部中心 |
+| `default_yaw` | 固定为 `0.0`，单位弧度 |
+| `source` | 输入实例／数据来源路径或稳定标识，优先使用可迁移的相对路径 |
+| `quality` | `unreviewed`、`approved`、`rejected`；导出成功不自动等同 approved，人工核验前为 unreviewed |
+| `semantic_label` | 统一英文语义标签；可与 sub_category 相同，不编造额外语义 |
+| `display_name` | 简短可辨识名称，可包含颜色、类别和主要形态 |
+| `appearance.colors` | 从条件视图可靠识别的主要颜色；无法判断时为 `["unknown"]` |
+| `appearance.shape` | 简短形态／状态描述，未知为 `unknown` |
+| `appearance.material` | 可靠可辨的材质，未知为 `unknown` |
+| `appearance.features` | 最多 5 个简短显著特征，可包含亮暗、纹理、标记、磨损或展开状态；不重复颜色和形态，不猜写不可读文字；无可靠特征时为 `[]` |
+
+## 5. 交付与实现状态
+
+```text
+final/
+├── <asset>.blend
+├── <asset>.ply                  # SH3，最终 Y-up 坐标
+├── metadata_raw.json            # 完整溯源
+├── metadata.json                # 本规范的精简字段
+├── previews/preview.png         # 实际 PLY 的标准预览
+└── row.mp4                      # 最终模型转台 + 逐轮真实结果
+```
+
+本次为输出规范登记，不重建或批量改写历史资产。截至本规范登记时，当前 CLI 默认 SH3 已实现；
+**最终 PLY 的自动 Y-up 转换、上述实际 PLY 标准预览、新精简 Metadata schema 尚未接入当前 CLI**。
+当前 CLI 仍使用内部 Z-up 导出和旧检索 schema；不得把现有自动输出宣称为已完全满足本规范。

@@ -297,9 +297,8 @@ def run_instance(args, source):
                     review['usage'] = usage
                     save(review_path, review)
                 require_boolean(review, ['pass', 'silhouette_pass', 'appearance_pass'])
-                enough_iou = float(np.mean([v['silhouette_iou'] for v in silhouette])) >= args.min_reference_iou
-                passed = measured['dimension_pass'] and measured['anchor_pass'] and enough_iou and all(
-                    review[k] for k in ['pass', 'silhouette_pass', 'appearance_pass'])
+                # Visual judgments and IoU guide iteration; they never veto export.
+                passed = measured['dimension_pass'] and measured['anchor_pass']
                 entry = {'round': n, 'pass': bool(passed), 'measurements': measured,
                          'reference_metrics': silhouette, 'visual_review': review}
                 if (folder / 'camera_registration.json').exists():
@@ -311,7 +310,13 @@ def run_instance(args, source):
                     accepted = folder
                     meta['quality']['mesh'] = entry
                     meta['dimensions'].update({k: measured[k] for k in ['mesh_xyz', 'relative_error_xyz']})
-                    break
+                    meta['quality']['mesh_selection'] = {
+                        'policy': 'latest_dimension_and_anchor_valid',
+                        'visual_checks': 'feedback_only',
+                        'reason': 'visual_convergence' if review['pass'] else 'candidate_with_visual_feedback'}
+                    # Overall visual approval can finish early, but is not an export gate.
+                    if review['pass']:
+                        break
             except Exception as exc:
                 reason = f'{type(exc).__name__}: {exc}'
                 (folder / 'failed_attempt.txt').write_text(reason)
@@ -326,7 +331,7 @@ def run_instance(args, source):
             save(meta_path, meta)
             save(run / 'video-timeline.json', timeline)
         if accepted is None:
-            raise ValueError('No modeling round passed dimensions, reference silhouette and visual review')
+            raise ValueError('No exportable mesh: all rounds failed execution, dimensions or anchor constraints')
         save(meta_path, meta)
         blend = accepted / 'asset.blend'
         before_hash = sha256(blend)

@@ -1,8 +1,10 @@
 # GWM 资产生产流程
 
+> 最终交付目标以[资产输出规范](docs/asset_output_spec.md)为准：SH3、Y-up／+Z 前向、实际 PLY 标准预览及新 Metadata 字段。该文档单独列出尚未接入 CLI 的部分；下文为当前代码行为，旧检索字段不是新交付 schema。
+
 ## 当前流程：导出即结束
 
-输入校验/筛选 → 尺寸约束建模与网格反馈迭代 → 网格通过 → 外观烘焙并导出3DGS PLY → 保存文件。
+输入校验/筛选 → 尺寸约束建模与网格反馈迭代 → 选定尺寸合规网格 → 外观烘焙并导出3DGS PLY → 保存文件。
 **不再回读渲染 PLY，不进行 PLY 视觉评审、数值外观验收、质量失败重试或场景插入。**
 输出状态为 `exported_unreviewed`，`quality.ply.status=not_run`、`quality.automatic_pass=false`，不代表验收通过。
 保留 Blend、PLY、双 Metadata、源网格参考对比图与 `row.mp4` 建模过程视频；视频只展示实际网格迭代，不冒充 PLY 预览，不生成 PLY 转台。
@@ -15,6 +17,35 @@ PLY 字节上限和基本文件有效性检查仍属于导出约束；`--budget-
 `main` 为主开发分支；原版 VIGA 保留在 `viga` 测试分支，使用说明见 [原版 VIGA 文档](README_VIGA.md)。
 主分支也保留原 `main.py` 和原 Agent 模式。
 执行入口是 `python -m projects.gwm_asset`，必须在仓库根目录运行。
+
+## GitHub 分支与本地目录对应关系
+
+远程仓库：[Wting0106/VIGA-3D-Agent](https://github.com/Wting0106/VIGA-3D-Agent)。
+以下为 2026-12-10 核对的状态；本地目录相对于 `/Users/wting/CODE/GWM/GPT_3d_asset/`。
+
+| GitHub／本地分支 | 本地工作目录 | 用途 | 核对时提交 |
+|---|---|---|---|
+| `main` | `projects/VIGA-3D-Agent-GWM_asset` | 当前资产生成与主开发 | `522aa43` |
+| `benchmark` | `projects/VIGA-3D-Agent` | 资产评测 | `e8e189f` |
+| `GWM_asset` | 暂无独立工作目录 | 保留的旧版资产生成分支 | `e402a5c` |
+| `viga` | 暂无独立工作目录 | 保留的原版基线分支 | `f83c58d` |
+
+前两个目录是同一 Git 仓库的不同 worktree，共享仓库历史，各自检出不同分支。
+**目录名不等于分支名**：`VIGA-3D-Agent-GWM_asset` 当前检出的是 `main`，并不是 `GWM_asset`。
+`projects/viga/` 是早期运行环境和实例脚本目录，不是上述 `viga` 分支的独立工作目录。
+
+核对时，GitHub `main` 与本地 `main` 的已提交版本一致；本地尚有未提交的修改，包括取消视觉／IoU 导出阻断、
+默认 SH3 格式和新输出规范文档。这些修改不属于远程版本，需本地提交后再推送才会更新 GitHub。
+提交号和未提交状态是本次核对快照，后续以实际 Git 状态为准：
+
+```bash
+git branch --show-current
+git worktree list
+git status --short
+git ls-remote origin refs/heads/main refs/heads/benchmark refs/heads/GWM_asset refs/heads/viga
+```
+
+## 流程概览
 
 流程：输入与相机/Box 校验 → 建立 Metadata → 逐视图审核 → 实例 accept/skip →
 参数化尺寸建模与测量反馈 → 尺寸/轮廓/外观验收 → Cycles 烘焙与 Gaussian PLY 转换 →
@@ -134,16 +165,16 @@ Blender 执行、测量与视觉反馈。生成器从 `target_xyz` 参数直接�
 | 门槛 | 默认值 |
 |---|---|
 | 整体各轴尺寸误差 | 不超过 max(3%, 5 mm) |
-| 输入对齐视图的平均 Mask IoU | ≥ 0.60 |
+| 输入对齐视图的平均 Mask IoU | 仅记录与反馈，不设导出门槛 |
 | PLY 轮廓/颜色评审 | 不执行 |
 
 | PLY 文件大小 | ≤ 30,000,000 字节，十进制 30 MB |
-| 烘焙 | Cycles 64 samples，BAKED，SH 0 |
+| 烘焙 | Cycles 64 samples，BAKED，SH 3 格式（高阶系数为零，固定外观写入 DC） |
 | 初始采样间距 | 0.006 m，最多 3 次预算尝试 |
 
-视觉 Verifier 也必须通过轮廓和外观检查，不能仅凭数值阈值接受。
+视觉 Verifier 的整体、轮廓和外观判断仅用于迭代反馈，不阻止导出。整体视觉判断通过可提前结束；达到轮数上限时导出最后一个执行成功、尺寸和锚点合规的网格，即使视觉仍未通过。所有轮次均无尺寸/锚点合规网格时仍报错。
 验收目标是可人工核验的近似重建；遮挡边界、不可读标记、未观测背面和轻微磨损差异记为限制，
-不能单独导致误拒绝；主要结构、颜色或图案明显错误仍必须拒绝。
+均记录为反馈与限制，导出结果仍需人工核验。
 源图和模型的颜色差异会记录，但不会以 RGB MAE 单独判定建模正确与否。
 烘焙直接在转换中完成，不重复叠加一次照明。材质、程序纹理、打包图像进入 Cycles 烘焙。
 BAKED 固定外观不保留随视角变化的真实镜面高光，也不是可重打光材质。
@@ -242,7 +273,7 @@ python -m projects.gwm_asset review \
 `quality.input.per_view` 记录每张合格输入的清晰度、完整度、遮挡和外观信息判断，
 硬拒绝视图的原因保留在 `source.views[].hard_reject_reasons`。
 
-`metadata.json` 专门供用户/VLM 检索，字段固定为：
+当前代码使用的旧版 `metadata.json` 检索字段如下；新交付字段以开头链接的输出规范为准，尚未迁移：
 
 | 字段 | 检索语义 |
 |---|---|

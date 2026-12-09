@@ -109,10 +109,17 @@ class InputTests(unittest.TestCase):
         self.assertFalse(list((run / 'output/rounds').iterdir()))
 
     def test_export_only_never_renders_or_reviews_ply(self):
+        self._check_export_only()
+
+    def test_visual_failure_and_low_iou_export_at_round_limit(self):
+        self._check_export_only(review_pass=False, rounds=2)
+
+    def _check_export_only(self, review_pass=True, rounds=1):
         from .__main__ import parser
         from .pipeline import run_instance
         args = parser().parse_args(['run', '--input', str(self.root), '--results-root', str(Path(self.temp.name) / 'exports'),
-                                   '--splat-patch', '/unused', '--max-rounds', '1'])
+                                   '--splat-patch', '/unused', '--max-rounds', str(rounds)])
+        self.assertEqual(args.sh_degree, 3)
         calls = []
         def ask(prompt, content, name, *unused):
             calls.append(name)
@@ -123,7 +130,7 @@ class InputTests(unittest.TestCase):
             if name == 'build_instance':
                 return {'code': 'def build_asset(target_xyz): pass', 'design': 'test', 'inferred_regions': []}, {}
             self.assertEqual(name, 'submit_feedback')
-            return {'pass': True, 'silhouette_pass': True, 'appearance_pass': True, 'feedback': 'ok', 'inferred_regions': []}, {}
+            return {'pass': review_pass, 'silhouette_pass': False, 'appearance_pass': False, 'feedback': 'needs improvement', 'inferred_regions': []}, {}
         def worker(args, run, name, job, script='blender_worker.py'):
             self.assertNotIn(job.get('mode'), ['ply', 'insert'])
             if script == 'video.py':
@@ -140,7 +147,7 @@ class InputTests(unittest.TestCase):
             if job['mode'] == 'turntable':
                 return
             (folder / 'previews').mkdir();(folder / 'aligned').mkdir()
-            rgba = np.zeros((64, 64, 4), dtype=np.uint8);rgba[8:56,8:56] = [120,100,80,255]
+            rgba = np.zeros((64, 64, 4), dtype=np.uint8);rgba[8:16,8:16] = [120,100,80,255]
             for n in ['front','side','back','oblique']:Image.fromarray(rgba).save(folder / 'previews' / (n+'.png'))
             Image.fromarray(rgba).save(folder / 'aligned/view_00.png')
             (folder / 'asset.blend').write_bytes(b'Blend fixture')
@@ -158,7 +165,10 @@ class InputTests(unittest.TestCase):
         self.assertFalse((final / 'ply_turntable.mp4').exists())
         self.assertFalse((final / 'mesh_ply_comparison.jpg').exists())
         self.assertTrue((final / 'row.mp4').is_file())
-        self.assertEqual(calls, ['submit_input_review', 'build_instance', 'submit_feedback'])
+        self.assertEqual(calls, ['submit_input_review'] + ['build_instance', 'submit_feedback'] * rounds)
+        self.assertEqual(m['quality']['mesh']['round'], rounds)
+        self.assertLess(m['quality']['mesh']['reference_metrics'][0]['silhouette_iou'], .60)
+        self.assertFalse(m['quality']['mesh']['visual_review']['silhouette_pass'])
 
     def test_conversion_failure_keeps_true_order_before_later_model_repair(self):
         stages = [{'label': 'model 1', 'image': None, 'timestamp': 1},
