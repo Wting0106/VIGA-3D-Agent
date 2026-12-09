@@ -140,16 +140,11 @@ def run_instance(args, source):
                            'active_source_snapshot': str(source_history.relative_to(run))})
     meta = {'schema_version': '1.0', 'status': 'validating', 'source': {'input_views': str(raw)}, 'errors': [],
             'quality': {'human_review': {'status': 'pending'}}}
-    conversion_repair = None
-    repair_after_round = 0
     if previous_path is not None:
         previous = json.loads(previous_path.read_text())
-        if (previous.get('quality', {}).get('ply') or {}).get('pass') is False and args.max_rounds > previous_config['max_rounds']:
-            conversion_repair = previous['quality']['ply']
-            repair_after_round = previous['quality']['mesh']['round']
         if previous.get('quality', {}).get('human_review', {}).get('status') == 'approved':
             raise ValueError('Do not mutate an approved run; create a new run')
-        if previous.get('status') in {'human_review_pending', 'skipped'}:
+        if previous.get('status') in {'human_review_pending', 'skipped', 'exported_unreviewed'}:
             raise ValueError('This run is complete or skipped; create a new run to change settings')
         history = run / 'output/metadata_history' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '.json')
         save(history, previous)
@@ -312,15 +307,7 @@ def run_instance(args, source):
                 meta['quality']['rounds'].append(entry)
                 timeline.append({'label': f'Round {n} | actual mesh render', 'image': str((folder / 'previews/front.png').relative_to(run))})
                 feedback = json.dumps(entry, ensure_ascii=False)
-                if passed and n <= repair_after_round:
-                    feedback = ('DOWNSTREAM CONVERSION FAILURE: ' + json.dumps(conversion_repair, ensure_ascii=False) +
-                        '\nRepair the bakeability of the model while preserving accepted dimensions, geometry and dominant colors. '
-                        'Small painted marks represented by nearly coplanar separate stroke meshes become opaque, dark and enlarged splats. '
-                        'Replace these marks with a packed in-memory UV image texture or an equivalent body-surface shader. '
-                        'No separate geometry for paint, decals, text or subpixel strokes. Keep the same faint observed marking, not invented readable letters. '
-                        'Keep all previously accepted shape and appearance. Return complete code with build_asset(target_xyz).')
-                    entry['downstream_repair_requested'] = True
-                elif passed:
+                if passed:
                     accepted = folder
                     meta['quality']['mesh'] = entry
                     meta['dimensions'].update({k: measured[k] for k in ['mesh_xyz', 'relative_error_xyz']})
@@ -346,30 +333,8 @@ def run_instance(args, source):
         print('STAGE baked 3DGS conversion', flush=True)
         client.timing_context = {'accepted_round': meta['quality']['mesh']['round']}
         conversion = run / 'output/conversion'
-        prior_review = run / 'output/ply_review/visual_review.json'
-        retry_spacing = args.spacing
-        if prior_review.exists() and json.loads(prior_review.read_text()).get('pass') is False:
-            previous_conversion = json.loads((conversion / 'conversion.json').read_text())
-            if previous_conversion['bytes'] >= args.max_ply_bytes * .85:
-                raise ValueError('budget_quality_conflict: failed rendering already uses most of the byte budget')
-            retry_spacing = previous_conversion['spacing_m'] * max(.5, math.sqrt(previous_conversion['bytes'] / (args.max_ply_bytes * .85)))
-            failure_root = run / 'output/conversion_failures'
-            failure_root.mkdir(exist_ok=True)
-            archive = failure_root / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-            archive.mkdir()
-            for name in ['conversion', 'ply_review', 'mesh_ply_comparison.jpg']:
-                old = run / 'output' / name
-                if old.exists():
-                    shutil.move(str(old), str(archive / name))
-        for archive in sorted((run / 'output/conversion_failures').glob('*')):
-            preview = archive / 'ply_review/previews/front.png'
-            timeline.append({'label': 'PLY conversion | failed review (archived)',
-                             'image': str(preview.relative_to(run)) if preview.exists() else None,
-                             'timestamp': preview.stat().st_mtime if preview.exists() else archive.stat().st_mtime})
-        timeline = chronological_timeline(run, timeline)
-        save(run / 'video-timeline.json', timeline)
         export_job = dict(base_job, blend=str(blend), output=str(conversion), splat_patch=str(Path(args.splat_patch).resolve()),
-                          sh_degree=args.sh_degree, spacing_m=retry_spacing, max_ply_bytes=args.max_ply_bytes,
+                          sh_degree=args.sh_degree, spacing_m=args.spacing, max_ply_bytes=args.max_ply_bytes,
                           bake_samples=args.bake_samples, budget_attempts=args.budget_attempts)
         if not (conversion / 'conversion.json').exists():
             worker(args, run, 'convert', export_job, 'convert.py')
@@ -379,82 +344,32 @@ def run_instance(args, source):
         ply = conversion / 'asset.ply'
         if ply.stat().st_size > args.max_ply_bytes:
             raise ValueError('PLY exceeds current byte budget')
-        ply_views = run / 'output/ply_review'
-        if not (ply_views / 'reimport.json').exists():
-            worker(args, run, 'ply_review', dict(base_job, mode='ply', blend=str(blend), ply=str(ply), output=str(ply_views)))
-        differences = compare_ply(accepted, ply_views)
-        comparisons = []
-        content = reference_content(views)
-        for name in ['front', 'side', 'back', 'oblique']:
-            for label, directory in [('Source mesh', accepted), ('Actual PLY', ply_views)]:
-                p = directory / 'previews' / (name + '.png')
-                content += [text(label + ' ' + name), image(p)]
-                comparisons.append((label + ' ' + name, p))
-        ply_review_path = ply_views / 'visual_review.json'
-        if ply_review_path.exists():
-            ply_review = json.loads(ply_review_path.read_text())
-        else:
-            ply_review, usage = client.ask(prompts.PLY_REVIEW, content + [text(json.dumps(differences))], 'submit_ply_review',
-                {'pass': {'type': 'boolean'}, 'feedback': {'type': 'string'}, 'limitations': {'type': 'array'}},
-                ['pass', 'feedback', 'limitations'], 2500)
-            ply_review['usage'] = usage
-            save(ply_review_path, ply_review)
-        require_boolean(ply_review, ['pass'])
-        numeric_pass = min(v['silhouette_iou'] for v in differences) >= args.min_ply_iou and max(v['rgb_mae'] for v in differences) <= args.max_ply_mae
-        meta['quality']['ply'] = {'pass': bool(numeric_pass and ply_review['pass']), 'metrics': differences,
-                                  'visual_review': ply_review, 'reimport': json.loads((ply_views / 'reimport.json').read_text())}
-        meta['export'] = conversion_report
-        meta['export']['source_sha256_unchanged'] = True
-        save(meta_path, meta)
-        sheet(run / 'output/mesh_ply_comparison.jpg', comparisons, 'Source mesh vs actual Gaussian PLY (same cameras / exposure)')
-        if not meta['quality']['ply']['pass']:
-            raise ValueError('budget_quality_conflict: actual PLY failed render-quality gates; inspect output/ply_review')
-        if args.scene:
-            print('STAGE scene insertion preview', flush=True)
-            placement = json.loads(Path(args.placement).read_text())
-            matrix = np.asarray(placement['asset_to_world'], dtype=float)
-            if matrix.shape != (4, 4) or not np.isfinite(matrix).all() or not np.allclose(matrix[3], [0, 0, 0, 1]):
-                raise ValueError('Invalid asset_to_world matrix')
-            if not np.allclose(matrix[:3, :3].T @ matrix[:3, :3], np.eye(3), atol=1e-4) or np.linalg.det(matrix[:3, :3]) < 0:
-                raise ValueError('Insertion transform must be a rigid rotation + translation; preserve physical size')
-            insertion = run / 'output/scene_insertion'
-            worker(args, run, 'scene_insertion', dict(base_job, mode='insert', scene=str(Path(args.scene).resolve()),
-                   ply=str(ply), asset_to_world=matrix.tolist(), output=str(insertion)))
-            scene_review, usage = client.ask('Review before/after insertion of a baked Gaussian asset into a scene. Check placement, scale, floating, intersections and illumination mismatch. Return pass boolean, feedback string. This is a visual check, not a proof of collision freedom.',
-                [text('Before'), image(insertion / 'before.png'), text('After'), image(insertion / 'after.png')],
-                'submit_insertion_review', {'pass': {'type': 'boolean'}, 'feedback': {'type': 'string'}}, ['pass', 'feedback'], 1800)
-            require_boolean(scene_review, ['pass'])
-            meta['quality']['scene_insertion'] = {'status': 'automatic_pass' if scene_review['pass'] else 'automatic_fail',
-                'review': scene_review, 'usage': usage, 'scene': str(Path(args.scene).resolve()), 'asset_to_world': matrix.tolist()}
-            save(meta_path, meta)
-            if not scene_review['pass']:
-                raise ValueError('Scene insertion preview failed; see output/scene_insertion')
-        print('STAGE human-review package and videos', flush=True)
+        meta['export'] = dict(conversion_report, source_sha256_unchanged=True, status='written')
+        meta['quality']['ply'] = {'status': 'not_run', 'reason': 'export_only: no PLY render, visual review or numeric appearance check'}
+        meta['quality']['scene_insertion'] = {'status': 'not_run', 'reason': 'export_only'}
+        print('STAGE save exported files and mesh iteration video', flush=True)
         final = run / 'final'
         asset_id = meta['asset_id']
         shutil.copy2(blend, final / (asset_id + '.blend'))
         shutil.copy2(ply, final / (asset_id + '.ply'))
-        shutil.copy2(run / 'output/mesh_ply_comparison.jpg', final / 'mesh_ply_comparison.jpg')
         reference_items = []
         for v in views:
             reference_items += [('Input ' + str(v['index']), v['rgb']),
-                ('Mesh ' + str(v['index']), accepted / 'aligned' / f"view_{v['index']:02d}.png"),
-                ('PLY ' + str(v['index']), ply_views / 'aligned' / f"view_{v['index']:02d}.png")]
-        sheet(final / 'reference_comparison.jpg', reference_items, 'Each row: input / registered mesh / actual Gaussian PLY', columns=3)
+                ('Mesh ' + str(v['index']), accepted / 'aligned' / f"view_{v['index']:02d}.png")]
+        sheet(final / 'reference_comparison.jpg', reference_items, 'Input / registered source mesh (PLY not rendered)', columns=2)
         mesh_turn = run / 'output/final_turntable'
         if len(list(mesh_turn.glob('*.png'))) != args.turntable_frames:
             worker(args, run, 'final_turntable', dict(base_job, mode='turntable', blend=str(blend), output=str(mesh_turn)))
-        timeline.append({'label': 'Actual exported PLY | bake and reimport', 'image': 'output/ply_review/previews/front.png'})
         timeline = chronological_timeline(run, timeline)
         save(run / 'video-timeline.json', timeline)
         worker(args, run, 'videos', {'run': str(run), 'mesh_frames': str(mesh_turn),
-                                    'ply_frames': str(ply_views / 'turntable')}, 'video.py')
+                                    'export_only': True}, 'video.py')
         meta['quality']['video'] = json.loads((run / 'output/video_validation.json').read_text())
-        meta['status'] = 'human_review_pending'
-        meta['quality']['automatic_pass'] = True
-        meta['quality']['scope'] = 'scene_validated' if args.scene else 'standalone_asset_only'
-        meta['quality']['human_review'] = {'status': 'pending', 'note': 'Inspect reference_comparison.jpg, mesh_ply_comparison.jpg, row.mp4 and ply_turntable.mp4. Source Box accuracy and inferred surfaces require human judgment.'}
-        (final / 'PENDING_HUMAN_REVIEW.txt').write_text('Candidate only. Automatic gates passed. Human review has NOT been performed.\n')
+        meta['status'] = 'exported_unreviewed'
+        meta['quality']['automatic_pass'] = False
+        meta['quality']['scope'] = 'export_only'
+        meta['quality']['human_review'] = {'status': 'not_run', 'note': 'PLY exported without rendering or appearance acceptance. row.mp4 records only source-mesh iterations.'}
+        (final / 'EXPORTED_UNREVIEWED.txt').write_text('Export only. PLY was NOT rendered or reviewed; no automatic PLY acceptance is claimed.\n')
         report = export_timings(run)
         if report:
             meta['timing'] = {k: v for k, v in report.items() if k != 'events'}
@@ -468,7 +383,7 @@ def run_instance(args, source):
         if not getattr(args, 'keep_intermediates', False):
             from .delivery import compact_run
             compact_run(run)
-        print('HUMAN_REVIEW_PENDING', final, flush=True)
+        print('EXPORTED_UNREVIEWED', final, flush=True)
         return run
     except Exception as exc:
         meta['status'] = 'failed'

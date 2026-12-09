@@ -15,7 +15,7 @@ def parser():
     sub = p.add_subparsers(dest='command', required=True)
     inspect = sub.add_parser('inspect', help='Validate and measure inputs without API calls or modeling')
     inspect.add_argument('--input', required=True)
-    run = sub.add_parser('run', help='Produce review candidates; never auto-approve human review')
+    run = sub.add_parser('run', help='Model and export files without PLY rendering or quality acceptance')
     sources = run.add_mutually_exclusive_group(required=True)
     sources.add_argument('--input', help='Instance directory or its input_views directory')
     sources.add_argument('--batch-root', help='Discover input_views/camera.json below this directory; sequential execution')
@@ -24,7 +24,7 @@ def parser():
     run.add_argument('--keep-intermediates', action='store_true', help='Debug only: retain completed intermediate files; default leaves only final/')
     run.add_argument('--blender', default=os.getenv('BLENDER_BIN', '/Applications/Blender.app/Contents/MacOS/Blender'))
     run.add_argument('--splat-patch', required=True, help='Path to gs_patch package containing mesh_convert.py')
-    run.add_argument('--spirula-path', required=True, help='Parent folder containing spirula_render package')
+    run.add_argument('--spirula-path', help='Legacy compatibility option; export-only mode does not render PLY')
     run.add_argument('--model', default=os.getenv('VIGA_MODEL', 'gpt-6.1-sol'))
     run.add_argument('--api-base-url', default=os.getenv('OPENAI_BASE_URL', 'https://api.openai.com/v1'))
     run.add_argument('--credential-file', help='Optional explicitly supplied JSON with OPENAI_API_KEY; never copied or logged')
@@ -34,8 +34,8 @@ def parser():
     run.add_argument('--dimension-tolerance', type=float, default=.03)
     run.add_argument('--dimension-absolute-tolerance', type=float, default=.005)
     run.add_argument('--min-reference-iou', type=float, default=.60)
-    run.add_argument('--min-ply-iou', type=float, default=.90)
-    run.add_argument('--max-ply-mae', type=float, default=.12)
+    run.add_argument('--min-ply-iou', type=float, default=.90, help='Legacy option; ignored in export-only mode')
+    run.add_argument('--max-ply-mae', type=float, default=.12, help='Legacy option; ignored in export-only mode')
     run.add_argument('--spacing', type=float, default=.006, help='Initial common spacing in meters')
     run.add_argument('--max-ply-bytes', type=int, default=30_000_000)
     run.add_argument('--budget-attempts', type=int, default=3)
@@ -105,8 +105,8 @@ def main():
         return 0
     if args.resume and not args.input:
         p.error('--resume is only available with --input')
-    if bool(args.scene) != bool(args.placement):
-        p.error('--scene and --placement must be supplied together')
+    if args.scene or args.placement:
+        p.error('Export-only mode does not perform scene insertion; omit --scene and --placement')
     for name in ['max_rounds', 'max_ply_bytes', 'budget_attempts', 'bake_samples', 'render_samples', 'threads', 'blender_timeout']:
         if getattr(args, name) <= 0:
             p.error(name + ' must be positive')
@@ -118,7 +118,7 @@ def main():
     import re
     if not re.fullmatch(r'v[0-9]{3,}', args.variant):
         p.error('--variant must be v001, v002, ...')
-    if not Path(args.blender).is_file() or not (Path(args.splat_patch) / 'mesh_convert.py').is_file() or not (Path(args.spirula_path) / 'spirula_render').is_dir():
+    if not Path(args.blender).is_file() or not (Path(args.splat_patch) / 'mesh_convert.py').is_file():
         p.error('Check --blender, --splat-patch and --spirula-path installation paths')
     from .pipeline import run_instance
     sources = [Path(args.input)] if args.input else sorted({p.parent for p in Path(args.batch_root).rglob('input_views/camera.json')})
@@ -128,26 +128,14 @@ def main():
     initial_resume = args.resume
     for source in sources:
         args.resume = initial_resume
-        for retry in range(args.budget_attempts):
-            try:
-                run = run_instance(args, source)
-                state = json.loads(metadata_path(run).read_text())['status']
-                summary.append({'input': str(source), 'run': str(run), 'status': state})
-                break
-            except Exception as exc:
-                run_path = getattr(exc, 'run_directory', None)
-                can_retry = False
-                if run_path and 'actual PLY failed render-quality gates' in str(exc):
-                    run = Path(run_path)
-                    failed_attempts = len(list((run / 'output/conversion_failures').glob('*'))) + 1
-                    can_retry = failed_attempts < args.budget_attempts and retry + 1 < args.budget_attempts
-                if can_retry:
-                    args.resume = run_path
-                    print('RETRY denser PLY sampling within byte budget; preserve failed render', flush=True)
-                    continue
-                print(f'FAILED {source}: {exc}', file=sys.stderr, flush=True)
-                summary.append({'input': str(source), 'run': run_path, 'status': 'failed', 'error': str(exc)})
-                break
+        try:
+            run = run_instance(args, source)
+            state = json.loads(metadata_path(run).read_text())['status']
+            summary.append({'input': str(source), 'run': str(run), 'status': state})
+        except Exception as exc:
+            print(f'FAILED {source}: {exc}', file=sys.stderr, flush=True)
+            summary.append({'input': str(source), 'run': getattr(exc, 'run_directory', None),
+                            'status': 'failed', 'error': str(exc)})
     if args.batch_root:
         from datetime import datetime
         out = Path(args.results_root) / ('batch_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '.json')

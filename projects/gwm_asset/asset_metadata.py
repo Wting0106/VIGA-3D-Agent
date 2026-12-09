@@ -112,7 +112,8 @@ def retrieval_metadata(raw, final):
     if not isinstance(asset_id, str) or not asset_id.strip():
         raise ValueError('Cannot index an asset without asset_id')
     dims = raw.get('dimensions', {})
-    xyz = dims.get('mesh_xyz')
+    exported = 'export_mesh_xyz' in dims
+    xyz = dims.get('export_mesh_xyz') if exported else dims.get('mesh_xyz')
     if not isinstance(xyz, list) or len(xyz) != 3 or any(
             isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0 for v in xyz):
         raise ValueError('Retrieval dimensions require measured positive finite mesh_xyz, not input Box dimensions')
@@ -153,8 +154,9 @@ def retrieval_metadata(raw, final):
         'asset_id': asset_id, 'track_id': str(track) if track is not None else None,
         'category': raw.get('category'), 'display_name': raw.get('display_name'),
         'appearance': retrieval_appearance(raw), 'category_confidence': confidence,
-        'dimensions': {'unit': dims['unit'], 'length': round(xyz[1], 6), 'width': round(xyz[0], 6),
-                       'height': round(xyz[2], 6), 'axes': {'length': 'Y', 'width': 'X', 'height': 'Z'}},
+        'dimensions': {'unit': dims['unit'], 'length': round(xyz[2] if exported else xyz[1], 6), 'width': round(xyz[0], 6),
+                       'height': round(xyz[1] if exported else xyz[2], 6),
+                       'axes': {'length': 'Z' if exported else 'Y', 'width': 'X', 'height': 'Y' if exported else 'Z'}},
         'ply': {'file_name': PurePosixPath(path).name, 'path': path},
         'status': raw.get('status'),
     }

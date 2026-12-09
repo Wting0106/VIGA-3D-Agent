@@ -61,6 +61,15 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(index['dimensions']['height'], .92959)
         self.assertEqual(index['dimensions']['axes'], {'length': 'Y', 'width': 'X', 'height': 'Z'})
 
+    def test_normalized_y_up_dimensions_survive_metadata_refresh(self):
+        self.raw['dimensions']['export_mesh_xyz'] = [.60717, .92959, .68915]
+        index = write_metadata_pair(self.final, self.raw)
+        self.assertEqual(index['dimensions']['width'], .60717)
+        self.assertEqual(index['dimensions']['height'], .92959)
+        self.assertEqual(index['dimensions']['length'], .68915)
+        self.assertEqual(index['dimensions']['axes'], {'length': 'Z', 'width': 'X', 'height': 'Y'})
+        self.assertEqual(refresh_metadata(self.run)['dimensions'], index['dimensions'])
+
     def test_new_observed_attributes_are_short_and_omit_uncertainty(self):
         self.raw['quality']['input']['retrieval_appearance'] = {
             'colors': ['red', 'Red', 'unknown'], 'shape': 'cylindrical',

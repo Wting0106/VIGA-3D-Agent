@@ -49,6 +49,28 @@ class DeliveryTests(unittest.TestCase):
         compact_run(self.run)  # Repeated cleanup must not erase provenance or recreate root files.
         self.assertEqual([p.name for p in self.run.iterdir()], ['final'])
 
+    def test_standard_preview_is_preserved_and_registered_after_cleanup(self):
+        preview = self.final / 'previews/fixture.png'
+        preview.parent.mkdir()
+        preview.write_bytes(b'preview fixture')
+        self.meta['quality']['ply_reference'] = {'pass': False, 'metrics': [{'index': 0, 'silhouette_iou': .7}]}
+        self.meta['quality']['reference_repairs'] = [{'after_round': 2, 'resume_at_round': 3}]
+        save(self.run / 'metadata.json', self.meta)
+        review = self.run / 'output/ply_review'
+        review.mkdir()
+        save(review / 'reference_visual_review.json', {'review': {'feedback': 'Existing evidence'}})
+        save(review / 'reference_metrics.json', [{'index': 0, 'silhouette_iou': .7}])
+        compact_run(self.run)
+        raw = json.loads((self.final / 'metadata_raw.json').read_text())
+        self.assertEqual(raw['files']['previews/fixture.png']['sha256'], sha256(preview))
+        self.assertEqual(raw['quality']['ply_reference'], self.meta['quality']['ply_reference'])
+        self.assertEqual(raw['quality']['reference_repairs'], self.meta['quality']['reference_repairs'])
+        with zipfile.ZipFile(self.final / 'modeling_history.zip') as archive:
+            self.assertIn('output/ply_review/reference_visual_review.json', archive.namelist())
+            self.assertIn('output/ply_review/reference_metrics.json', archive.namelist())
+        compact_run(self.run)
+        self.assertTrue(preview.is_file())
+
     def test_corrupt_final_blocks_deletion(self):
         (self.final / 'asset.ply').write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError, 'changed'):

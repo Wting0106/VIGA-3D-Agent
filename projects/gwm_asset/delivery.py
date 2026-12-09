@@ -13,8 +13,10 @@ def compact_run(run):
     run = Path(run).resolve()
     final = run / 'final'
     meta = json.loads(metadata_path(run).read_text())
-    if meta.get('status') not in {'human_review_pending', 'approved', 'rejected'} or not meta['quality'].get('automatic_pass'):
-        raise ValueError('Only a completed, automatically validated review package can be compacted; failed runs remain resumable')
+    exported = meta.get('status') == 'exported_unreviewed' and meta.get('export', {}).get('status') == 'written'
+    reviewed = meta.get('status') in {'human_review_pending', 'approved', 'rejected'} and meta['quality'].get('automatic_pass')
+    if not (exported or reviewed):
+        raise ValueError('Only a completed export or automatically validated review package can be compacted; failed runs remain resumable')
     allowed = {'final', 'output', 'metadata.json', RAW_NAME, 'run.json', 'video-timeline.json', '.DS_Store'}
     unknown = {p.name for p in run.iterdir()} - allowed
     if unknown or (run / 'output').is_symlink() or final.is_symlink():
@@ -37,6 +39,8 @@ def compact_run(run):
             files = list((output / 'rounds').glob('*/build_asset.py'))
             files += list((output / 'rounds').glob('*/generator.json'))
             files += list((output / 'rounds').glob('*/verifier.json'))
+            files += list((output / 'ply_review').glob('*review.json'))
+            files += list((output / 'ply_review').glob('reference_metrics.json'))
             files += list((output / 'source_history').glob('*/*.py'))
             files += [output / 'prompt.json', output / 'input_quality.json', run / 'run.json', run / 'video-timeline.json']
             for p in sorted(set(files)):
@@ -72,8 +76,8 @@ def compact_run(run):
         report = json.loads((final / 'timing.json').read_text())
         meta['timing'] = {k: v for k, v in report.items() if k not in {'events', 'rounds', 'blender_processes'}}
         meta['timing']['details_file'] = 'timing.json'
-    meta['files'] = {p.name: {'path': p.name, 'bytes': p.stat().st_size, 'sha256': sha256(p)}
-                     for p in sorted(final.iterdir()) if p.is_file() and p.name not in METADATA_NAMES}
+    meta['files'] = {str(p.relative_to(final)): {'path': str(p.relative_to(final)), 'bytes': p.stat().st_size, 'sha256': sha256(p)}
+                     for p in sorted(final.rglob('*')) if p.is_file() and p.name not in METADATA_NAMES}
     write_metadata_pair(final, meta)
     # All verification and archival precedes destructive operations. Input data is outside this whitelist.
     if output.exists():

@@ -12,9 +12,10 @@ import bpy
 def make(job):
     run = Path(job['run'])
     mesh = sorted(Path(job['mesh_frames']).glob('[0-9]*.png'))
-    ply = sorted(Path(job['ply_frames']).glob('[0-9]*.png'))
+    export_only = job.get('export_only', False)
+    ply = [] if export_only else sorted(Path(job['ply_frames']).glob('[0-9]*.png'))
     stages = json.loads((run / 'video-timeline.json').read_text())
-    if len(mesh) < 12 or len(ply) < 12 or not stages:
+    if len(mesh) < 12 or (not export_only and len(ply) < 12) or not stages:
         raise ValueError('Missing actual final-model/PLY turntable frames or iteration timeline')
     final = run / 'final'
     s = bpy.context.scene
@@ -88,19 +89,20 @@ def make(job):
         label.font_size = 30
         label.location = (.75, .05)
     label = seq.new_effect(name='Review state', type='TEXT', channel=4, frame_start=1, length=total)
-    label.text = 'Final candidate | pending human review'
+    label.text = 'Source mesh | PLY exported, not reviewed' if export_only else 'Final candidate | pending human review'
     label.font_size = 28
     label.location = (.25, .04)
     export(final / 'row.mp4', total, (2160, 1080))
-    frames(ply, 1, 180, 0, 640)
-    export(final / 'ply_turntable.mp4', 180, (640, 640))
+    if not export_only:
+        frames(ply, 1, 180, 0, 640)
+        export(final / 'ply_turntable.mp4', 180, (640, 640))
     (run / 'output/video_validation.json').write_text(json.dumps({
         'row_dimensions': [2160, 1080], 'row_frames': total,
         'left_source': job['mesh_frames'], 'right_stages': stages,
-        'ply_dimensions': [640, 640], 'ply_frames': 180,
+        'ply_dimensions': None if export_only else [640, 640], 'ply_frames': 0 if export_only else 180,
         'row_readback_frames': sorted({1, total // 2, total} | {1 + (2 * i + 1) * total // (2 * len(stages)) for i in range(len(stages))}),
-        'ply_readback_frames': [1, 90, 180], 'readback_directory': 'output/video_readback',
-        'human_review': 'pending'}, indent=2))
+        'ply_readback_frames': [] if export_only else [1, 90, 180], 'readback_directory': 'output/video_readback',
+        'human_review': 'not_run' if export_only else 'pending', 'ply_rendered': not export_only}, indent=2))
 
 
 if __name__ == '__main__':

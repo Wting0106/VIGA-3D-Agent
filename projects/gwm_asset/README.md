@@ -1,11 +1,22 @@
 # GWM 资产生产流程
 
+## 当前流程：导出即结束
+
+输入校验/筛选 → 尺寸约束建模与网格反馈迭代 → 网格通过 → 外观烘焙并导出3DGS PLY → 保存文件。
+**不再回读渲染 PLY，不进行 PLY 视觉评审、数值外观验收、质量失败重试或场景插入。**
+输出状态为 `exported_unreviewed`，`quality.ply.status=not_run`、`quality.automatic_pass=false`，不代表验收通过。
+保留 Blend、PLY、双 Metadata、源网格参考对比图与 `row.mp4` 建模过程视频；视频只展示实际网格迭代，不冒充 PLY 预览，不生成 PLY 转台。
+PLY 字节上限和基本文件有效性检查仍属于导出约束；`--budget-attempts` 仅控制满足字节预算的转换尝试，不执行质量评审重试。
+`--spirula-path` 不再必需；`--min-ply-iou`、`--max-ply-mae` 是无效的旧参数，`--scene/--placement` 在此模式下不支持。
+下文曾描述完整验收链路的部分以此处当前流程为准；历史记录不会因本次更改而被删除或改判。
+
+
 本目录在 VIGA 的 Generator / Verifier 角色上增加生产编排。原 `main.py` 和原 Agent 模式仍可使用。
 执行入口是 `python -m projects.gwm_asset`，必须在仓库根目录运行。
 
 流程：输入与相机/Box 校验 → 建立 Metadata → 逐视图审核 → 实例 accept/skip →
 参数化尺寸建模与测量反馈 → 尺寸/轮廓/外观验收 → Cycles 烘焙与 Gaussian PLY 转换 →
-字节预算与实际 PLY 回读渲染 → 可选目标场景插入检查 → 视频/人工核验包。
+字节预算 → 保存导出文件与网格迭代视频（不审核 PLY）。
 
 ## 安装
 
@@ -19,7 +30,7 @@ python -m pip install -r requirements/requirement_gwm_asset.txt
 
 - Blender 5.3，内置 Python 和 NumPy。
 - Gaussian Splat Patch 0.2.2 的 `gs_patch` 包目录，包含 `mesh_convert.py`、`ply_io.py` 等。
-- Spirula Render（本机测试配置为 0.13.1），安装在 Blender extension 目录，用于实际高斯渲染。
+- 当前导出模式不需要 Spirula Render；它只用于另行手动渲染 Gaussian。
 - 支持图像输入和 Responses API 函数调用的模型服务。
 
 Splat Patch 保持为外部依赖，不把 GPL 插件源码复制进本 MIT 仓库。项目地址：
@@ -122,8 +133,8 @@ Blender 执行、测量与视觉反馈。生成器从 `target_xyz` 参数直接�
 |---|---|
 | 整体各轴尺寸误差 | 不超过 max(3%, 5 mm) |
 | 输入对齐视图的平均 Mask IoU | ≥ 0.60 |
-| PLY 对源网格四视图的最小轮廓 IoU | ≥ 0.90 |
-| PLY 对源网格四视图的最大 RGB MAE | ≤ 0.12，范围 0..1 |
+| PLY 轮廓/颜色评审 | 不执行 |
+
 | PLY 文件大小 | ≤ 30,000,000 字节，十进制 30 MB |
 | 烘焙 | Cycles 64 samples，BAKED，SH 0 |
 | 初始采样间距 | 0.006 m，最多 3 次预算尝试 |
@@ -136,8 +147,6 @@ Blender 执行、测量与视觉反馈。生成器从 `target_xyz` 参数直接�
 BAKED 固定外观不保留随视角变化的真实镜面高光，也不是可重打光材质。
 
 若超出文件大小预算，增大采样间距重新转换，保留每次实际产物和参数。
-若 PLY 渲染未通过但预算有余量，允许在同一运行中减小间距重试；自动保留失败转换、真实渲染和时间线。
-若文件满足预算但渲染不合格，记录 `budget_quality_conflict`，不会静默降级为成功。
 当前不实现按部件自适应密度、优化训练或精确光照反演。
 
 适配层包含针对 Splat Patch 0.2.2 的材质槽复制修正：保留 evaluated 网格的逐面材质索引，
@@ -145,9 +154,9 @@ BAKED 固定外观不保留随视角变化的真实镜面高光，也不是可�
 
 ## 输出和人工核验
 
-默认在全部自动检查和视频回读通过后清理中间结果，运行目录只剩 `final/`，`row.mp4` 位于其中。
+默认在文件导出与网格迭代视频保存后清理中间结果，运行目录只剩 `final/`，`row.mp4` 位于其中。
 失败或尚未完成的运行保留中间数据供恢复；调试需要保留成功运行的中间数据时添加 `--keep-intermediates`。
-下面的完整树表示运行过程或调试保留模式：
+下面的目录树为历史完整模式示例；当前模式不生成 ply_review/、mesh_ply_comparison.jpg、ply_turntable.mp4 或 PENDING_HUMAN_REVIEW.txt，改为 EXPORTED_UNREVIEWED.txt：
 
 ```text
 results/viga/<来源实例>/<上海日期-运行号>/
@@ -185,10 +194,8 @@ results/viga/<来源实例>/<上海日期-运行号>/
 python -m projects.gwm_asset compact --run /path/to/results/viga/instance/run
 ```
 
-仅通过全部自动门槛后生成 `final/` 核验包，状态为 `human_review_pending`。
-这里是待验收候选，尚未获人工批准。没有视频或实际 PLY 渲染不会标记为完成。
-`row.mp4` 左边持续播放最终候选网格的 360° 转台，右边按时间展示真实轮次。
-没有渲染的失败轮次显示原因，不借用其他画面。另提供实际 PLY 的 360° 转台。
+导出成功后生成 `final/`，状态为 `exported_unreviewed`。没有执行 PLY 外观审核，不声称完成该审核。
+`row.mp4` 左侧为最终源网格360°转台，右侧为每轮实际网格渲染；没有渲染的失败轮次标明原因。
 
 人工重点检查：
 
@@ -198,7 +205,7 @@ python -m projects.gwm_asset compact --run /path/to/results/viga/instance/run
 4. PLY 是否有洞、漂浮、高斯边缘、文字丢失；两段视频是否正确。
 5. 若未提供目标场景，只能批准独立资产用途，不能声称已经通过场景融合验收。
 
-人工检查后，可记录决定：
+以下 review 命令仅用于历史完整自动验收候选。新 exported_unreviewed 导出不会由该命令直接批准；后续需另行检查 PLY。
 
 ```bash
 python -m projects.gwm_asset review \
@@ -272,20 +279,7 @@ python -m projects.gwm_asset metadata --run /path/to/results/viga/instance/run
 
 ## 场景插入检查
 
-可选提供一个带实际场景高斯及活动相机的 Blender 文件和放置配置：
-
-```text
---scene /path/to/target_scene.blend --placement /path/to/placement.json
-```
-
-```json
-{"asset_to_world": [[1,0,0,2], [0,1,0,3], [0,0,1,0], [0,0,0,1]]}
-```
-
-该矩阵把**资产底面中心**映射到目标世界坐标，只允许刚体旋转和平移，保持真实尺寸。
-程序保存实际插入前后渲染、放置矩阵和插入预览 Blend，由视觉模型检查漂浮、穿插和照明不协调。
-这属于图像检查，不能证明场景全局无碰撞。未提供场景时明确记录 `not_run/no_target_scene`，
-最终范围为 `standalone_asset_only`。首版不自动估计放置位置，也不自动执行 SCAN 重烘焙。
+当前导出模式不执行场景插入；设置 --scene 或 --placement 会明确报错。历史运行的已有场景检查记录仍保留。
 
 ## 批量与恢复
 
@@ -305,9 +299,7 @@ python -m projects.gwm_asset metadata --run /path/to/results/viga/instance/run
 恢复尚未完成的运行：在相同的单实例命令后添加 `--resume /path/to/run`。
 已记录的输入审核、生成代码、已完成的轮次渲染和导出会复用；参数或输入内容变化会拒绝恢复。
 唯一允许的参数变化是增加 `--max-rounds`，原配置另存历史记录，已有轮次不删除、不重新编号。
-若原运行的网格已通过但 PLY 外观失败，增加轮次会将下游转换反馈送回生成器，修复材质/纹理的可烘焙性，
-不会继续复用已经确认不适合转换的旧网格。仅恢复而不增加轮次则优先在预算内加密采样重试。
-失败的 Blender 工作可重新执行，保留来源快照和日志。恢复不会自动重发已记录的 API 结果。
+当前恢复仅继续未完成的输入/建模/导出步骤，不根据历史 PLY 评审失败自动加密或返回建模；新 exported_unreviewed 完成包需要修改时新建运行。
 模型请求在服务端成功、但本地未写下结果的极端中断无法保证只计费一次。
 
 离线回归测试：
@@ -325,3 +317,12 @@ blender -b --factory-startup --python-exit-code 1 \
 ```
 
 这些测试不调用付费 API、不生成实例资产。真实单实例全链路测试的结果必须另外人工核验。
+
+
+## 保留的 Metadata 与交付兼容扩展
+
+生成、验收、重试和迭代流程使用提交 `134588c` 的行为；不新增独立的 PLY 对参考图验收或其自动建模反馈循环。
+
+- 已提供 `dimensions.export_mesh_xyz` 的 Y-up 资产，检索尺寸解释为宽=X、高=Y、长=Z；未提供时沿用内部 Z-up 的旧映射。本扩展不自动旋转 PLY。
+- `metadata_raw.json` 保留已有参考验收和修正记录；清理追溯包保留已有 PLY 评审 JSON 和参考指标，不额外执行新评审。
+- 成功清理保留并递归登记 `previews/` 等子目录文件及 SHA256。本扩展不自动生成标准预览图。

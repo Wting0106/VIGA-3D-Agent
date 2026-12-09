@@ -108,6 +108,58 @@ class InputTests(unittest.TestCase):
         self.assertEqual(result['quality']['input']['reason_codes'], ['too_small'])
         self.assertFalse(list((run / 'output/rounds').iterdir()))
 
+    def test_export_only_never_renders_or_reviews_ply(self):
+        from .__main__ import parser
+        from .pipeline import run_instance
+        args = parser().parse_args(['run', '--input', str(self.root), '--results-root', str(Path(self.temp.name) / 'exports'),
+                                   '--splat-patch', '/unused', '--max-rounds', '1'])
+        calls = []
+        def ask(prompt, content, name, *unused):
+            calls.append(name)
+            if name == 'submit_input_review':
+                return {'decision': 'accept', 'selected_views': [0], 'per_view': [{'index': 0, 'decision': 'accept'}],
+                        'category': 'box', 'display_name': 'Box', 'category_confidence': .9,
+                        'appearance': {'colors': ['brown']}}, {}
+            if name == 'build_instance':
+                return {'code': 'def build_asset(target_xyz): pass', 'design': 'test', 'inferred_regions': []}, {}
+            self.assertEqual(name, 'submit_feedback')
+            return {'pass': True, 'silhouette_pass': True, 'appearance_pass': True, 'feedback': 'ok', 'inferred_regions': []}, {}
+        def worker(args, run, name, job, script='blender_worker.py'):
+            self.assertNotIn(job.get('mode'), ['ply', 'insert'])
+            if script == 'video.py':
+                self.assertTrue(job['export_only'])
+                self.assertNotIn('ply_frames', job)
+                (run / 'final/row.mp4').write_bytes(b'encoded mesh history fixture')
+                save(run / 'output/video_validation.json', {'right_stages': [], 'ply_rendered': False})
+                return
+            folder = Path(job['output']);folder.mkdir(parents=True, exist_ok=True)
+            if script == 'convert.py':
+                (folder / 'asset.ply').write_bytes(b'Gaussian export fixture')
+                save(folder / 'conversion.json', {'bytes': 23, 'splats': 1})
+                return
+            if job['mode'] == 'turntable':
+                return
+            (folder / 'previews').mkdir();(folder / 'aligned').mkdir()
+            rgba = np.zeros((64, 64, 4), dtype=np.uint8);rgba[8:56,8:56] = [120,100,80,255]
+            for n in ['front','side','back','oblique']:Image.fromarray(rgba).save(folder / 'previews' / (n+'.png'))
+            Image.fromarray(rgba).save(folder / 'aligned/view_00.png')
+            (folder / 'asset.blend').write_bytes(b'Blend fixture')
+            save(folder / 'measurements.json', {'dimension_pass': True, 'anchor_pass': True,
+                 'mesh_xyz': [.4,.8,1.2], 'relative_error_xyz': [0,0,0]})
+        with patch('projects.gwm_asset.pipeline.Client', return_value=SimpleNamespace(ask=ask)), \
+             patch('projects.gwm_asset.pipeline.worker', side_effect=worker):
+            run = run_instance(args, self.root)
+        final = run / 'final';m = json.loads((final / 'metadata_raw.json').read_text())
+        self.assertEqual([p.name for p in run.iterdir()], ['final'])
+        self.assertEqual(m['status'], 'exported_unreviewed')
+        self.assertFalse(m['quality']['automatic_pass'])
+        self.assertEqual(m['quality']['ply']['status'], 'not_run')
+        self.assertEqual(json.loads((final / 'metadata.json').read_text())['status'], 'exported_unreviewed')
+        self.assertFalse((final / 'ply_turntable.mp4').exists())
+        self.assertFalse((final / 'mesh_ply_comparison.jpg').exists())
+        self.assertTrue((final / 'row.mp4').is_file())
+        self.assertEqual(calls, ['submit_input_review', 'build_instance', 'submit_feedback'])
+
     def test_conversion_failure_keeps_true_order_before_later_model_repair(self):
         stages = [{'label': 'model 1', 'image': None, 'timestamp': 1},
                   {'label': 'model 2 after conversion repair', 'image': None, 'timestamp': 3},
