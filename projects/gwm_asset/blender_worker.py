@@ -70,6 +70,11 @@ def setup(job):
     world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
     world.node_tree.nodes['Background'].inputs['Strength'].default_value = .45
     s.world = world
+    if job.get('appearance_mode') == 'unlit':
+        world.node_tree.nodes['Background'].inputs['Strength'].default_value = 0
+        s.cycles.max_bounces = 0
+        s['gwm_appearance_mode'] = 'unlit'
+        return s
     span = max(job['target_xyz'])
     for name, pos, power, size in [('Key', (-2, -3, 4), 80, 3), ('Fill', (3, 1, 3), 40, 3)]:
         light = bpy.data.lights.new(name, 'AREA')
@@ -200,6 +205,11 @@ def build(job):
     output = Path(job['output'])
     output.mkdir(parents=True, exist_ok=True)
     save(output / 'measurements.json', measured)
+    if job.get('appearance_mode') == 'unlit':
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from unlit import apply_unlit
+        measured['unlit_materials'] = apply_unlit(objects)
+        save(output / 'measurements.json', measured)
     setup(job)
     for image in bpy.data.images:
         if image.source == 'FILE' and not image.packed_file:

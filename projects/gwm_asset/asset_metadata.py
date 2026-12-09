@@ -150,6 +150,25 @@ def retrieval_metadata(raw, final):
                                     not math.isfinite(confidence) or not 0 <= confidence <= 1):
         raise ValueError('Invalid category_confidence')
     track = raw.get('source', {}).get('track_id')
+    if raw.get('retrieval_schema') == 'asset_output_v1':
+        if not exported or raw.get('coordinates', {}).get('up') != '+Y':
+            raise ValueError('New delivery metadata requires measured final Y-up dimensions')
+        appearance = retrieval_appearance(raw)
+        category = raw.get('category') or 'unknown'
+        broad = {'traffic_cone': 'traffic_facility', 'lifting_bollard': 'traffic_facility',
+                 'retractable_bollard': 'traffic_facility', 'bollard': 'traffic_facility',
+                 'wheeled_fire_extinguisher': 'safety_equipment'}.get(category, category)
+        return {
+            'asset_id': asset_id, 'category': broad, 'sub_category': category,
+            'bbox_size': [round(float(value), 6) for value in xyz],
+            'ground_anchor': 'bottom_face', 'default_yaw': 0.0,
+            'source': str(raw.get('source', {}).get('input_views', 'unknown')),
+            'quality': raw.get('status') if raw.get('status') in {'approved', 'rejected'} else 'unreviewed',
+            'semantic_label': category, 'display_name': raw.get('display_name') or category,
+            'appearance': {'colors': appearance.get('colors') or ['unknown'],
+                           'shape': appearance.get('shape') or 'unknown',
+                           'material': appearance.get('material') or 'unknown',
+                           'features': appearance.get('features') or []}}
     return {
         'asset_id': asset_id, 'track_id': str(track) if track is not None else None,
         'category': raw.get('category'), 'display_name': raw.get('display_name'),

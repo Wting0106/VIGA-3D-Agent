@@ -30,6 +30,8 @@ def parser():
     run.add_argument('--credential-file', help='Optional explicitly supplied JSON with OPENAI_API_KEY; never copied or logged')
     run.add_argument('--prompt-file', help='UTF-8 additional instance requirements (cannot override numeric gates)')
     run.add_argument('--variant', default='v001')
+    run.add_argument('--appearance-mode', choices=['baked', 'unlit'], default='baked',
+                     help='unlit: emission color graph for feedback and EMIT bake; no scene lighting')
     run.add_argument('--max-rounds', type=int, default=4)
     run.add_argument('--dimension-tolerance', type=float, default=.03)
     run.add_argument('--dimension-absolute-tolerance', type=float, default=.005)

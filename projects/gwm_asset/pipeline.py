@@ -229,7 +229,8 @@ def run_instance(args, source):
         meta['appearance'].update(gate['appearance'])
         if isinstance(meta['appearance'].get('finish'), str):
             meta['appearance']['finish'] = [meta['appearance']['finish']]
-        meta['appearance']['mode'] = 'reference_baked'
+        meta['appearance']['mode'] = 'reference_unlit' if args.appearance_mode == 'unlit' else 'reference_baked'
+        generator_prompt, verifier_prompt = prompts.for_appearance(args.appearance_mode)
         meta['asset_id'] = f"{meta['category']}__{meta['instance_id']}__{args.variant}"
         views = [v for v in all_views if v['index'] in selected]
         meta['source']['selected_views'] = selected
@@ -238,9 +239,10 @@ def run_instance(args, source):
         base_job = {'target_xyz': target, 'views': views, 'threads': args.threads, 'samples': args.render_samples,
                     'turntable_frames': args.turntable_frames, 'spirula_path': args.spirula_path,
                     'dimension_relative_tolerance': args.dimension_tolerance,
-                    'dimension_absolute_tolerance_m': args.dimension_absolute_tolerance}
+                    'dimension_absolute_tolerance_m': args.dimension_absolute_tolerance,
+                    'appearance_mode': args.appearance_mode}
         extra = Path(args.prompt_file).read_text() if args.prompt_file else ''
-        save(run / 'output/prompt.json', {'generator': prompts.GENERATOR, 'verifier': prompts.VERIFIER,
+        save(run / 'output/prompt.json', {'generator': generator_prompt, 'verifier': verifier_prompt,
                                          'input_reviewer': prompts.GATE, 'extra': extra})
         feedback = 'First modeling round.'
         accepted = None
@@ -254,7 +256,7 @@ def run_instance(args, source):
             try:
                 if not code_path.exists():
                     save(folder / 'request_context.json', {'model': args.model, 'target_xyz': target,
-                        'generator_instructions': prompts.GENERATOR, 'verifier_instructions': prompts.VERIFIER,
+                        'generator_instructions': generator_prompt, 'verifier_instructions': verifier_prompt,
                         'previous_feedback': feedback, 'additional_prompt': extra,
                         'source_snapshot': str(source_history.relative_to(run))})
                     content = reference_content(views) + [text('IDENTIFICATION: ' + json.dumps(gate, ensure_ascii=False)),
@@ -268,7 +270,7 @@ def run_instance(args, source):
                     if (folder / 'generator.json').exists():
                         result = json.loads((folder / 'generator.json').read_text())['result']
                     else:
-                        result, usage = client.ask(prompts.GENERATOR, content, 'build_instance',
+                        result, usage = client.ask(generator_prompt, content, 'build_instance',
                             {'code': {'type': 'string'}, 'design': {'type': 'string'}, 'inferred_regions': {'type': 'array'}},
                             ['code', 'design', 'inferred_regions'], 12500)
                         save(folder / 'generator.json', {'result': result, 'usage': usage})
@@ -290,7 +292,7 @@ def run_instance(args, source):
                         content += [text(f"Actual render aligned to view {v['index']}"), image(folder / 'aligned' / f"view_{v['index']:02d}.png")]
                     for p in sorted((folder / 'previews').glob('*.png')):
                         content += [text(p.stem), image(p)]
-                    review, usage = client.ask(prompts.VERIFIER, content, 'submit_feedback',
+                    review, usage = client.ask(verifier_prompt, content, 'submit_feedback',
                         {k: {'type': t} for k, t in [('pass', 'boolean'), ('silhouette_pass', 'boolean'),
                          ('appearance_pass', 'boolean'), ('feedback', 'string'), ('inferred_regions', 'array')]},
                         ['pass', 'silhouette_pass', 'appearance_pass', 'feedback', 'inferred_regions'], 3000)
@@ -335,7 +337,7 @@ def run_instance(args, source):
         save(meta_path, meta)
         blend = accepted / 'asset.blend'
         before_hash = sha256(blend)
-        print('STAGE baked 3DGS conversion', flush=True)
+        print('STAGE unlit EMIT 3DGS conversion' if args.appearance_mode == 'unlit' else 'STAGE baked 3DGS conversion', flush=True)
         client.timing_context = {'accepted_round': meta['quality']['mesh']['round']}
         conversion = run / 'output/conversion'
         export_job = dict(base_job, blend=str(blend), output=str(conversion), splat_patch=str(Path(args.splat_patch).resolve()),

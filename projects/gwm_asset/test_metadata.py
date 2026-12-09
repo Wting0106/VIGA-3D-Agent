@@ -70,6 +70,22 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(index['dimensions']['axes'], {'length': 'Z', 'width': 'X', 'height': 'Y'})
         self.assertEqual(refresh_metadata(self.run)['dimensions'], index['dimensions'])
 
+    def test_new_delivery_schema_requires_y_up_and_survives_refresh(self):
+        self.raw['retrieval_schema'] = 'asset_output_v1'
+        self.raw['dimensions']['export_mesh_xyz'] = [.60717, .92959, .68915]
+        with self.assertRaisesRegex(ValueError, 'Y-up'):
+            write_metadata_pair(self.final, self.raw)
+        self.raw['coordinates'] = {'up': '+Y'}
+        index = write_metadata_pair(self.final, self.raw)
+        self.assertEqual(index['bbox_size'], [.60717, .92959, .68915])
+        self.assertEqual(index['ground_anchor'], 'bottom_face')
+        self.assertEqual(index['default_yaw'], 0.)
+        self.assertEqual(index['quality'], 'unreviewed')
+        self.assertEqual(index['asset_id'], self.raw['asset_id'])
+        self.assertEqual(set(index), {'asset_id', 'category', 'sub_category', 'bbox_size',
+            'ground_anchor', 'default_yaw', 'source', 'quality', 'semantic_label', 'display_name', 'appearance'})
+        self.assertEqual(refresh_metadata(self.run), index)
+
     def test_new_observed_attributes_are_short_and_omit_uncertainty(self):
         self.raw['quality']['input']['retrieval_appearance'] = {
             'colors': ['red', 'Red', 'unknown'], 'shape': 'cylindrical',

@@ -17,3 +17,16 @@ GENERATOR = static_scene_generator_system + '\n\n[Masked asset production contra
 GENERATOR += '\nPaint, small decals and fine lettering MUST be body-surface shader/image textures, not separate nearly coplanar stroke geometry. Pack generated images in memory. Separate subpixel strokes convert to oversized opaque Gaussians and fail export appearance checks.'
 VERIFIER = static_scene_verifier_system + '\n\n[Masked asset verification contract]\n' + VERIFIER
 VERIFIER += '''\nAcceptance rubric: this is an approximate editable reconstruction, not pixel-perfect recovery. Pass silhouette when the visible unoccluded main shape is credible and independent numeric gates pass. A foreground occluder or uncertain camera roll MUST NOT by itself fail silhouette_pass; judge unoccluded views and declare the limitation. Do not require sculpting a hidden occlusion boundary. Pass appearance when dominant colors, major pattern, band layout and material character are reproduced sufficiently for human review. Minor wear, inferred backside, unreadable emblem details and uncertain azimuthal registration should be recorded as limitations and feedback, not by themselves block acceptance. Continue to FAIL missing major patterns, clearly wrong material/colors, severe geometry mismatch or invented prominent readable text. Your pass is only an automatic candidate gate; the human must still approve the asset.'''
+
+
+def for_appearance(mode):
+    if mode != 'unlit':
+        return GENERATOR, VERIFIER
+    generator = GENERATOR.replace(
+        'Avoid baking the same illumination into albedo twice.',
+        'Reference highlights, shadows and brightness are fixed observed color patterns, not physical albedo. Encode them directly in base-color textures, using object-space coordinates or UVs; do not use view-dependent nodes.')
+    generator = generator.replace(
+        'Preserve visible dark/bright appearance under the fixed lighting supplied.',
+        'UNLIT TEST: no scene lights or world illumination are used. The executor connects your Principled Base Color graph to unit-strength Emission, or accepts direct unit-strength Emission. Optimize this exact color/texture graph to match masked RGB, including observed brightness gradients. Metallic, roughness, BSDF specular and normals cannot create shading in this mode. Do not use shader mixing, transparency, Light Path, Fresnel or camera-dependent shaders. Material Output Surface must connect directly to Principled or Emission. Use packed image/procedural color textures for marks, color gradients and fixed appearance. The identical graph is baked with EMIT to PLY without scene lighting. Match display colors under Standard, exposure 0, gamma 1; convert intended sRGB constants to scene-linear values before assigning color sockets. Do not darken twice.')
+    verifier = VERIFIER + '\nUNLIT TEST: these are unit-strength Emission renders, without scene lights or reflections. Request fixes to base colors, surface textures and geometry, not light positions, intensity, exposure, metallic or roughness. Reference brightness/highlights are encoded as fixed textures; do not demand dynamic specular response.'
+    return generator, verifier

@@ -1,5 +1,7 @@
 # GWM 资产生产流程
 
+> `test/unlit-appearance` 实验分支新增[无光照材质外观测试](docs/unlit_appearance_test.md)。使用 `--appearance-mode unlit`，并通过专用交付步骤生成 Y-up PLY、实际 PLY 标准预览和新 Metadata；未指定该模式时仍沿用下文固定光照方案。
+
 > 最终交付目标以[资产输出规范](docs/asset_output_spec.md)为准：SH3、Y-up／+Z 前向、实际 PLY 标准预览及新 Metadata 字段。该文档单独列出尚未接入 CLI 的部分；下文为当前代码行为，旧检索字段不是新交付 schema。
 
 ## 当前流程：导出即结束

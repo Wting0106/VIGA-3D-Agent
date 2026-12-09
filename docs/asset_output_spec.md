@@ -141,3 +141,7 @@ final/
 本次为输出规范登记，不重建或批量改写历史资产。截至本规范登记时，当前 CLI 默认 SH3 已实现；
 **最终 PLY 的自动 Y-up 转换、上述实际 PLY 标准预览、新精简 Metadata schema 尚未接入当前 CLI**。
 当前 CLI 仍使用内部 Z-up 导出和旧检索 schema；不得把现有自动输出宣称为已完全满足本规范。
+
+在 `test/unlit-appearance` 实验分支，已提供单独的 `python -m projects.gwm_asset.unlit_delivery` 交付步骤，
+完成规范化 PLY、标准预览和新 Metadata。该步骤需在 `--appearance-mode unlit --keep-intermediates` 的生成后显式执行；
+主生成入口和默认固定光照方案不自动执行它。详见 [无光照实验说明](unlit_appearance_test.md)。

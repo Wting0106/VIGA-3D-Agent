@@ -42,6 +42,9 @@ def convert(job):
     mc._temp_copy = temp_copy_preserving_materials
     bpy.ops.wm.open_mainfile(filepath=job['blend'])
     s = bpy.context.scene
+    unlit = job.get('appearance_mode') == 'unlit'
+    if unlit and s.get('gwm_appearance_mode') != 'unlit':
+        raise ValueError('Unlit export requires the actual unlit feedback Blend')
     if abs(s.unit_settings.scale_length - 1) > 1e-8:
         raise ValueError('Conversion requires meter scene units')
     s.render.threads_mode = 'FIXED'
@@ -64,12 +67,25 @@ def convert(job):
         objects.append(ob)
     if not objects:
         raise ValueError('No visible asset meshes')
+    sampling = {'spacing_m': job['spacing_m'], 'projected_border_samples': 0,
+                'bounded_footprints': 0, 'max_original_sigma_m': 0.0}
+    if unlit:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from unlit import apply_unlit
+        from sampling import install
+        install(mc, sampling)
+        apply_unlit(objects)
+        original_bake = mc._Baker.bake
+        def emission_bake(baker, kind, px, py, samples=4, **kwargs):
+            return original_bake(baker, 'EMIT' if kind == 'COMBINED' else kind, px, py, samples=samples, **kwargs)
+        mc._Baker.bake = emission_bake
     output = Path(job['output'])
     output.mkdir(parents=True, exist_ok=True)
     spacing = job['spacing_m']
     attempts = []
     ply = output / 'asset.ply'
     for attempt in range(job.get('budget_attempts', 3)):
+        sampling['spacing_m'] = spacing
         settings = mc.Settings(spacing=spacing, degree=job['sh_degree'], lighting='BAKED',
                                bake_samples=job.get('bake_samples', 64))
         chunks, types, parts = {}, {}, []
@@ -120,7 +136,9 @@ def convert(job):
     rest = [i for i, name in enumerate(properties) if name.startswith('f_rest_')]
     if rest and np.any(values[:, rest] != 0):
         raise ValueError('BAKED mode unexpectedly produced view-dependent SH')
-    report = {'lighting': 'BAKED', 'appearance_mode': 'reference_baked', 'sh_degree': job['sh_degree'],
+    report = {'lighting': 'UNLIT_EMISSION' if unlit else 'BAKED',
+              'bake_pass': 'EMIT' if unlit else 'COMBINED',
+              'appearance_mode': 'reference_unlit' if unlit else 'reference_baked', 'sh_degree': job['sh_degree'],
               'splats': n, 'bytes': ply.stat().st_size, 'max_ply_bytes': job['max_ply_bytes'],
               'spacing_m': spacing, 'bake_samples': job.get('bake_samples', 64),
               'center_bounds': [values[:, :3].min(0).tolist(), values[:, :3].max(0).tolist()],
@@ -128,10 +146,15 @@ def convert(job):
               'finite_values': True, 'normalized_quaternions': True, 'budget_pass': True,
               'attempts': attempts, 'blender_version': bpy.app.version_string,
               'splat_patch': str(addon), 'higher_sh_zero': True,
-              'sh_encoding': 'fixed_baked_dc_with_zero_higher_coefficients',
+              'sh_encoding': 'fixed_unlit_dc_with_zero_higher_coefficients' if unlit else 'fixed_baked_dc_with_zero_higher_coefficients',
               'ply_layout': {'format': 'binary_little_endian', 'scalar_type': 'float32',
                              'property_count': width, 'properties': properties}}
     report['adapter_fixes'] = ['preserve evaluated polygon material indices across temp material-slot rebuild']
+    if unlit:
+        report['sampling_adapter'] = dict(sampling, max_tangent_sigma_m=3 * spacing,
+            method='area-weighted surface samples; isotropic tangent sigma <= 0.7x spacing; EMIT UV color lookup',
+            actual_max_tangent_sigma_m=.7 * spacing, unwrap_angle_degrees=15)
+        report['adapter_fixes'] += ['sample actual triangle area independently of UV distortion', 'use stable 15-degree UV projection groups']
     (output / 'conversion.json').write_text(json.dumps(report, indent=2))
     print('CONVERSION_COMPLETE', n, ply.stat().st_size, flush=True)
 
