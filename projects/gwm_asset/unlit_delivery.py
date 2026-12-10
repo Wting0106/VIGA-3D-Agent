@@ -12,7 +12,7 @@ import subprocess
 import numpy as np
 from PIL import Image
 
-from .asset_metadata import write_metadata_pair
+from .asset_metadata import LIBRARY_SCHEMA, write_metadata_pair
 from .data import save, sha256
 from .delivery import compact_run
 
@@ -126,7 +126,7 @@ def finalize(run, blender, spirula_path):
         if (source / name).is_file():
             meta['source'][name.removesuffix('.json')] = json.loads((source / name).read_text())
     meta['source']['estimated_camera'] = json.loads((source / 'input_views/camera.json').read_text())
-    meta['retrieval_schema'] = 'asset_output_v1'
+    meta['retrieval_schema'] = LIBRARY_SCHEMA
     meta['quality']['scope'] = 'unlit_export_with_standard_preview'
     # Inspect real encoded-video readbacks before compaction removes the frames.
     readbacks = sorted((run / 'output/video_readback').glob('row_*.png'))

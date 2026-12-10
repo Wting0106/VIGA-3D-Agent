@@ -13,7 +13,7 @@ from . import prompts
 from .client import Client, image, text, validate_code
 from .data import allocate, metadata, read_input, safe_category, save, sha256
 from .timing import measure, export_timings
-from .asset_metadata import RAW_NAME, METADATA_NAMES, metadata_path, write_metadata_pair
+from .asset_metadata import RAW_NAME, METADATA_NAMES, LIBRARY_SCHEMA, metadata_path, write_metadata_pair
 
 HERE = Path(__file__).resolve().parent
 
@@ -185,6 +185,9 @@ def run_instance(args, source):
                       ('per_view', 'array'), ('category', 'string'), ('display_name', 'string'),
                       ('category_confidence', 'number'), ('appearance', 'object'),
                       ('unobserved_regions', 'array'), ('reason_codes', 'array')]}
+            fields['category_zh'] = {'type': 'string'}
+            fields['brightness'] = {'type': 'string', 'enum': ['亮', '暗', '未知']}
+            fields['brightness_reason'] = {'type': 'string'}
             fields['retrieval_appearance'] = {'type': 'object', 'properties': {
                 'colors': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 6},
                 'shape': {'type': 'string'}, 'material': {'type': 'string'},
@@ -212,6 +215,8 @@ def run_instance(args, source):
                 raise ValueError('Selected view was rejected in its per-view assessment')
             if not isinstance(gate.get('category_confidence'), (int, float)) or not 0 <= gate['category_confidence'] <= 1:
                 raise ValueError('Invalid category confidence')
+            if gate.get('brightness', '未知') not in {'亮', '暗', '未知'}:
+                raise ValueError('Invalid library brightness label')
             if not isinstance(gate.get('appearance'), dict) or not isinstance(gate['appearance'].get('colors'), list):
                 raise ValueError('Missing structured appearance attributes')
         save(gate_path, gate)
@@ -224,6 +229,7 @@ def run_instance(args, source):
         client = Client(args)
         client.timing_path = run / 'output/timings.jsonl'
         meta['category'] = safe_category(gate['category'])
+        meta['category_zh'] = gate.get('category_zh') or ''
         meta['display_name'] = gate['display_name']
         meta['category_confidence'] = gate['category_confidence']
         meta['appearance'].update(gate['appearance'])
@@ -384,6 +390,7 @@ def run_instance(args, source):
         for p in sorted(final.iterdir()):
             if p.is_file() and p.name not in METADATA_NAMES:
                 meta['files'][p.name] = {'path': p.name, 'bytes': p.stat().st_size, 'sha256': sha256(p)}
+        meta['retrieval_schema'] = LIBRARY_SCHEMA
         save(meta_path, meta)
         write_metadata_pair(final, meta)
         save(meta_path, meta)

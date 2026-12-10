@@ -1,6 +1,6 @@
 # GWM 资产生产流程
 
-> 最终交付目标以[资产输出规范](../../docs/asset_output_spec.md)为准：SH3、Y-up／+Z 前向、实际 PLY 标准预览及新 Metadata 字段。该文档单独列出尚未接入 CLI 的部分；下文为当前代码行为，旧检索字段不是新交付 schema。
+> 最终交付目标以[资产输出规范](../../docs/asset_output_spec.md)为准：SH3、Y-up／+Z 前向、实际 PLY 标准预览及新 Metadata 字段。该文档单独列出尚未接入 CLI 的部分；下文为当前代码行为，旧检索字段不是新交付 schema。当前生成版 Metadata 以[资产库入库说明](../../docs/资产库标准化与入库工作说明.md)为准，source=gpt、sub_category 留空，顶层 brightness 使用“亮／暗／未知”。
 
 ## 当前流程：导出即结束
 
@@ -117,7 +117,7 @@ python -m projects.gwm_asset run \
   --splat-patch /path/to/gs_patch-0.2.2 \
   --spirula-path '/path/to/Blender/extensions/user_default' \
   --prompt-file projects/gwm_asset/example_prompt.txt \
-  --max-ply-bytes 30000000
+  --max-ply-bytes 60000000
 ```
 
 `--input` 可以指向实例或 `input_views`。默认最多 4 轮，每一轮是真实模型生成代码、
@@ -137,7 +137,7 @@ Blender 执行、测量与视觉反馈。生成器从 `target_xyz` 参数直接�
 | 输入对齐视图的平均 Mask IoU | 仅记录与反馈，不设导出门槛 |
 | PLY 轮廓/颜色评审 | 不执行 |
 
-| PLY 文件大小 | ≤ 30,000,000 字节，十进制 30 MB |
+| PLY 文件大小 | ≤ 60,000,000 字节，十进制 60 MB |
 | 烘焙 | Cycles 64 samples，BAKED，SH 3 格式（高阶系数为零，固定外观写入 DC） |
 | 初始采样间距 | 0.006 m，最多 3 次预算尝试 |
 

@@ -1,6 +1,7 @@
 """Real file migration and retrieval contract; no API or Blender required."""
 import copy
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -70,21 +71,59 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(index['dimensions']['axes'], {'length': 'Z', 'width': 'X', 'height': 'Y'})
         self.assertEqual(refresh_metadata(self.run)['dimensions'], index['dimensions'])
 
-    def test_new_delivery_schema_requires_y_up_and_survives_refresh(self):
-        self.raw['retrieval_schema'] = 'asset_output_v1'
-        self.raw['dimensions']['export_mesh_xyz'] = [.60717, .92959, .68915]
-        with self.assertRaisesRegex(ValueError, 'Y-up'):
-            write_metadata_pair(self.final, self.raw)
+    def library_fixture(self):
+        header = (b'ply\nformat binary_little_endian 1.0\nelement vertex 2\n'
+                  b'property float x\nproperty float y\nproperty float z\nend_header\n')
+        self.ply.write_bytes(header + struct.pack('<6f', 0, .1, -.2, .6, 1., .5))
+        self.raw['files'][self.ply.name]['sha256'] = sha256(self.ply)
+        self.raw['retrieval_schema'] = 'asset_library_v1'
         self.raw['coordinates'] = {'up': '+Y'}
+        self.raw['dimensions']['export_mesh_xyz'] = [.60717, .92959, .68915]
+        return self.raw
+
+    def test_library_schema_measures_ply_and_survives_refresh(self):
+        self.library_fixture()
+        self.raw['quality']['input'].update(category_zh='交通桶', brightness='暗', brightness_reason='主体在参考图中照明偏弱')
         index = write_metadata_pair(self.final, self.raw)
-        self.assertEqual(index['bbox_size'], [.60717, .92959, .68915])
+        self.assertEqual(index['bbox_size'], [.6, .9, .7])  # Actual PLY, not the mesh or Box.
         self.assertEqual(index['ground_anchor'], 'bottom_face')
         self.assertEqual(index['default_yaw'], 0.)
-        self.assertEqual(index['quality'], 'unreviewed')
-        self.assertEqual(index['asset_id'], self.raw['asset_id'])
-        self.assertEqual(set(index), {'asset_id', 'category', 'sub_category', 'bbox_size',
+        self.assertEqual(index['quality'], '')
+        self.assertEqual(index['asset_id'], '')
+        self.assertEqual(index['source'], 'gpt')
+        self.assertEqual(index['category'], '交通桶')
+        self.assertEqual(index['sub_category'], '')
+        self.assertEqual(index['brightness'], '暗')
+        self.assertNotIn('brightness', index['appearance'])
+        self.assertEqual(set(index), {'asset_id', 'category', 'sub_category', 'brightness', 'bbox_size',
             'ground_anchor', 'default_yaw', 'source', 'quality', 'semantic_label', 'display_name', 'appearance'})
         self.assertEqual(refresh_metadata(self.run), index)
+        saved = json.loads((self.final / 'metadata_raw.json').read_text())
+        self.assertEqual(saved['asset_id'], self.ply.stem)
+        self.assertEqual(saved['custom_original_field'], self.raw['custom_original_field'])
+
+    def test_library_brightness_unknowns_official_id_and_empty_attributes(self):
+        self.library_fixture()
+        self.raw['library_asset_id'] = '01_2_001'
+        self.raw['quality']['input']['retrieval_appearance'] = {'brightness': 'medium'}
+        index = write_metadata_pair(self.final, self.raw)
+        self.assertEqual(index['brightness'], '未知')
+        self.assertEqual(index['asset_id'], '01_2_001')
+        self.assertEqual(index['appearance'], {'colors': [], 'shape': '', 'material': '', 'features': []})
+        for observed, expected in [('bright', '亮'), ('dim', '暗'), ('medium', '未知'), ('invalid', '未知')]:
+            self.raw['quality']['input']['retrieval_appearance']['brightness'] = observed
+            self.assertEqual(write_metadata_pair(self.final, self.raw)['brightness'], expected)
+        self.raw['quality']['input']['brightness'] = '未知'
+        self.assertEqual(write_metadata_pair(self.final, self.raw)['brightness'], '未知')
+
+    def test_legacy_output_schema_upgrades_to_library_fields(self):
+        self.library_fixture()
+        self.raw['retrieval_schema'] = 'asset_output_v1'
+        self.raw['coordinates']['up'] = '+Z'
+        with self.assertRaisesRegex(ValueError, 'Y-up'):
+            write_metadata_pair(self.final, self.raw)
+        self.raw['coordinates']['up'] = '+Y'
+        self.assertEqual(write_metadata_pair(self.final, self.raw)['source'], 'gpt')
 
     def test_new_observed_attributes_are_short_and_omit_uncertainty(self):
         self.raw['quality']['input']['retrieval_appearance'] = {

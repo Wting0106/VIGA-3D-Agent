@@ -26,7 +26,7 @@ RGB / Mask / camera.json
 ## 两个手机实例
 
 沿用已准备的 `results/viga/phone-inputs-20261209/` 中锥桶和升降柱输入，原始素材来自 `input/手机拍摄数据/`。
-Mask、相机和尺寸依据与旧实验相同；相机未经实测标定，尺寸来自已授权的历史近似值。每个最多 6 轮，PLY ≤ 30,000,000 字节，variant 为 `v002`，新建运行，不覆盖原结果。
+Mask、相机和尺寸依据与旧实验相同；相机未经实测标定，尺寸来自已授权的历史近似值。每个最多 6 轮，PLY ≤ 30,000,000 字节，variant 为 `v002`，新建运行，不覆盖原结果。该段为已完成实验的历史配置；当前默认与后续测试上限已提升到 60,000,000 字节（60 MB），采样间距仍为 6 mm，不会因上限增加自动补点。
 运行脚本及额外提示词在工作区 `projects/instance_scripts/viga/phone-unlit-test-20261210/`；脚本包含凭据文件位置，但不保存凭据内容。
 
 ## 使用入口
@@ -39,7 +39,7 @@ python -m projects.gwm_asset run \
   --results-root /path/to/results \
   --splat-patch /path/to/gs_patch-0.2.2 \
   --appearance-mode unlit --sh-degree 3 \
-  --max-rounds 6 --max-ply-bytes 30000000 \
+  --max-rounds 6 --max-ply-bytes 60000000 \
   --keep-intermediates
 ```
 
@@ -55,7 +55,7 @@ python -m projects.gwm_asset.unlit_delivery \
 最终 PLY 为右手 Y-up、+Z 前向、米制、主体底部中心原点。地面由实测网格确定；
 位置、法线和四元数同步旋转，保留 DC、透明度、尺度。Blend／row.mp4 保留内部 Z-up，以追溯真实建模结果。
 预览加载实际规范化 PLY，关闭重打光，白底、512×512、水平 FOV 40°、方位角 45°、俯视角 12°。
-新索引按 `docs/asset_output_spec.md` 输出，`bbox_size=[宽,高,长]`；raw 保留原始信息及坐标变换。
+新索引按资产库标准输出：source=gpt、sub_category 为空、asset_id 新实例留空、brightness 为 AI 基于输入图片判断的“亮／暗／未知”；bbox_size 为实际最终 PLY 的 XYZ 包围盒尺寸（Y-up 下为宽、高、长）。raw 保留原始信息及坐标变换。
 交付步骤检查视频回读帧、生成可人工查看的临时视频缩略图，并按现有规则清理到仅 `final/`。
 
 ## 无付费调用的检查

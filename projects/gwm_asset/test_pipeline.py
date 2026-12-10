@@ -4,6 +4,7 @@ python -m unittest projects.gwm_asset.test_pipeline -v
 """
 import copy
 import json
+import struct
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -120,12 +121,17 @@ class InputTests(unittest.TestCase):
         args = parser().parse_args(['run', '--input', str(self.root), '--results-root', str(Path(self.temp.name) / 'exports'),
                                    '--splat-patch', '/unused', '--max-rounds', str(rounds)])
         self.assertEqual(args.sh_degree, 3)
+        self.assertEqual(args.max_ply_bytes, 60_000_000)
         calls = []
         def ask(prompt, content, name, *unused):
             calls.append(name)
             if name == 'submit_input_review':
+                self.assertEqual(unused[0]['brightness']['enum'], ['亮', '暗', '未知'])
+                self.assertIn('category_zh', unused[0])
                 return {'decision': 'accept', 'selected_views': [0], 'per_view': [{'index': 0, 'decision': 'accept'}],
-                        'category': 'box', 'display_name': 'Box', 'category_confidence': .9,
+                        'category': 'box', 'category_zh': '箱体', 'brightness': '暗',
+                        'brightness_reason': 'Reference foreground appears dim',
+                        'display_name': 'Box', 'category_confidence': .9,
                         'appearance': {'colors': ['brown']}}, {}
             if name == 'build_instance':
                 return {'code': 'def build_asset(target_xyz): pass', 'design': 'test', 'inferred_regions': []}, {}
@@ -141,7 +147,10 @@ class InputTests(unittest.TestCase):
                 return
             folder = Path(job['output']);folder.mkdir(parents=True, exist_ok=True)
             if script == 'convert.py':
-                (folder / 'asset.ply').write_bytes(b'Gaussian export fixture')
+                (folder / 'asset.ply').write_bytes(
+                    b'ply\nformat binary_little_endian 1.0\nelement vertex 2\n'
+                    b'property float x\nproperty float y\nproperty float z\nend_header\n'
+                    + struct.pack('<6f', 0, 0, 0, .4, .8, 1.2))
                 save(folder / 'conversion.json', {'bytes': 23, 'splats': 1})
                 return
             if job['mode'] == 'turntable':
@@ -161,7 +170,11 @@ class InputTests(unittest.TestCase):
         self.assertEqual(m['status'], 'exported_unreviewed')
         self.assertFalse(m['quality']['automatic_pass'])
         self.assertEqual(m['quality']['ply']['status'], 'not_run')
-        self.assertEqual(json.loads((final / 'metadata.json').read_text())['status'], 'exported_unreviewed')
+        index = json.loads((final / 'metadata.json').read_text())
+        self.assertEqual(index['source'], 'gpt')
+        self.assertEqual(index['asset_id'], '')
+        self.assertEqual(index['sub_category'], '')
+        self.assertEqual(index['brightness'], '暗')
         self.assertFalse((final / 'ply_turntable.mp4').exists())
         self.assertFalse((final / 'mesh_ply_comparison.jpg').exists())
         self.assertTrue((final / 'row.mp4').is_file())

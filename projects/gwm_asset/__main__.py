@@ -39,7 +39,7 @@ def parser():
     run.add_argument('--min-ply-iou', type=float, default=.90, help='Legacy option; ignored in export-only mode')
     run.add_argument('--max-ply-mae', type=float, default=.12, help='Legacy option; ignored in export-only mode')
     run.add_argument('--spacing', type=float, default=.006, help='Initial common spacing in meters')
-    run.add_argument('--max-ply-bytes', type=int, default=30_000_000)
+    run.add_argument('--max-ply-bytes', type=int, default=60_000_000, help='PLY byte budget; default 60 MB (decimal)')
     run.add_argument('--budget-attempts', type=int, default=3)
     run.add_argument('--sh-degree', type=int, choices=range(4), default=3, help='Default SH3 PLY layout; BAKED mode stores fixed color in DC and zeroes higher coefficients')
     run.add_argument('--bake-samples', type=int, default=64)

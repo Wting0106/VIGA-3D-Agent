@@ -1,12 +1,13 @@
 # 最终资产输出规范
 
-本规范定义后续资产交付格式，优先于旧版检索 Metadata 和内部 Blender 坐标约定。
+本规范定义后续资产交付格式，优先于旧版检索 Metadata 和内部 Blender 坐标约定。Metadata 字段以[资产库标准化与入库工作说明](资产库标准化与入库工作说明.md)为准。
 适用于所有类别；车辆使用车头定义前向，其他物体使用其语义正面定义前向。
 输出规范不等于自动验收门槛，不恢复已取消的 PLY 视觉审核或失败重试。
 
 ## 1. 3DGS PLY
 
 - 使用 Gaussian PLY，不得以普通网格顶点 PLY 代替。
+- 默认 PLY 文件上限为 **60,000,000 字节（十进制 60 MB）**，可用 `--max-ply-bytes` 显式调整；上限不是目标大小，不自动提高采样密度。
 - 默认导出 **SH 3**：每个 RGB 通道包含 1 个零阶系数和 15 个高阶系数。
 - 编码为 `binary_little_endian 1.0`，每个顶点包含 62 个 `float32` 字段，按以下顺序保存：
 
@@ -81,50 +82,66 @@ final/previews/preview.png
 
 ## 4. 最终 metadata.json
 
-每个实例提供以下固定字段。`asset_id` 允许为空字符串，其余字段必须填写；
-无法可靠识别的材质或语义使用 `unknown`，不得猜测。完整过程、原始 ID、相机、尺寸来源、
+每个实例提供以下固定字段。新实例 `asset_id` 留空，交由资产库分配；`sub_category` 暂时留空。
+来源固定 `gpt`；未知质量、外观字符串留空，未知列表使用 `[]`，不得猜测。完整过程、原始 ID、相机、尺寸来源、
 PLY 文件关联、哈希及限制继续保存在 `metadata_raw.json`，不丢失溯源信息。
-当精简版 `asset_id` 留空时，raw 保留内部唯一 ID，并显式记录两者对应的交付文件。
+raw 保留内部唯一 ID、原始来源路径及对应交付文件；已正式入库的替换版本可通过 raw.library_asset_id 显式保留正式 ID。
 
 下列为结构示例，不代表某个已有资产的实测结果：
 
 ```json
 {
   "asset_id": "",
-  "category": "safety_equipment",
-  "sub_category": "wheeled_fire_extinguisher",
-  "bbox_size": [0.51, 0.89, 0.51],
+  "category": "锥桶",
+  "sub_category": "",
+  "brightness": "未知",
+  "bbox_size": [
+    0.356,
+    0.746,
+    0.356
+  ],
   "ground_anchor": "bottom_face",
   "default_yaw": 0.0,
-  "source": "harvester_data_training_split_v001/train/other-static/charging_pile__YR-M83-11939_20260918_030829__track_34/input_views",
-  "quality": "unreviewed",
-  "semantic_label": "wheeled_fire_extinguisher",
-  "display_name": "红色双轮推车式灭火器",
+  "source": "gpt",
+  "quality": "",
+  "semantic_label": "traffic_cone",
+  "display_name": "黑黄禁止泊车锥桶",
   "appearance": {
-    "colors": ["red", "black", "gray"],
-    "shape": "upright_cylindrical_tank_on_two_wheels",
-    "material": "unknown",
-    "features": ["上部环形把手", "罐体侧面软管", "顶部浅灰色接头"]
+    "colors": [
+      "black",
+      "yellow"
+    ],
+    "shape": "tapered_square_cone",
+    "material": "",
+    "features": [
+      "顶部提手",
+      "侧面黑色横条",
+      "正面禁止泊车标记"
+    ]
   }
 }
 ```
 
 | 字段 | 填写约定 |
 |---|---|
-| `asset_id` | 字符串，允许为空；赋值时与 raw 的内部资产 ID 一致 |
-| `category` | 统一英文大类，不照搬错误的数据目录标签 |
-| `sub_category` | 具体物体类别，统一英文 snake_case |
-| `bbox_size` | **最终坐标系 `[X尺寸, Y尺寸, Z尺寸]`，即 `[宽, 高, 长]`，单位米**；记录规范化主体网格实际包围盒，不能直接抄输入 LWH；有效交付不得为 null |
+| `asset_id` | 新实例固定为空字符串，由资产库分配；正式替换版本使用明确登记的 library_asset_id |
+| `category` | AI 根据 Mask 内实物识别的中文主体类别，例如锥桶、升降柱；不照搬目录标签 |
+| `sub_category` | 当前固定 `""`；将来只在用户提供规格范围后填写“大／中／小”，不用于物体类型或开关状态 |
+| `brightness` | 顶层字段，仅允许“亮”“暗”“未知”；AI 在现有输入审核请求中依据实例 RGB 判断并在 raw 记录理由。多个视图矛盾、曝光异常或无法可靠判断时填“未知”；不按颜色名、文件名或像素阈值自动猜测 |
+| `bbox_size` | 实际最终 PLY 的局部 `[X尺寸,Y尺寸,Z尺寸]`，单位米；Y-up 下为 `[宽,高,长]`。按高斯中心包围盒测量，不包含无限高斯尾部；不抄输入 Box 或网格尺寸 |
 | `ground_anchor` | 固定为 `bottom_face`，放置参考为主体底部中心 |
-| `default_yaw` | 固定为 `0.0`，单位弧度 |
-| `source` | 输入实例／数据来源路径或稳定标识，优先使用可迁移的相对路径 |
-| `quality` | `unreviewed`、`approved`、`rejected`；导出成功不自动等同 approved，人工核验前为 unreviewed |
-| `semantic_label` | 统一英文语义标签；可与 sub_category 相同，不编造额外语义 |
-| `display_name` | 简短可辨识名称，可包含颜色、类别和主要形态 |
-| `appearance.colors` | 从条件视图可靠识别的主要颜色；无法判断时为 `["unknown"]` |
-| `appearance.shape` | 简短形态／状态描述，未知为 `unknown` |
-| `appearance.material` | 可靠可辨的材质，未知为 `unknown` |
-| `appearance.features` | 最多 5 个简短显著特征，可包含亮暗、纹理、标记、磨损或展开状态；不重复颜色和形态，不猜写不可读文字；无可靠特征时为 `[]` |
+| `default_yaw` | 固定 `0.0`，单位弧度 |
+| `source` | 固定 `gpt`；输入路径另存于 metadata_raw.json，不受 RGB 来自手机或数采数据的影响 |
+| `quality` | 未知时 `""`，不将导出成功／未审核状态伪装成质量等级；人工审核状态在 raw 保留 |
+| `semantic_label` | 稳定英文语义标签；保留具体物体类型，不能填入 sub_category |
+| `display_name` | 简短可辨识名称，可包含颜色、类别和形态 |
+| `appearance.colors` | 有依据的主要颜色列表；未知为 `[]` |
+| `appearance.shape` / `appearance.material` | 有依据的简短形态／材质描述；未知为 `""` |
+| `appearance.features` | 最多 5 个显著特征；未知为 `[]`，不猜写不可读文字；不包含 brightness 子字段 |
+
+亮暗表示条件视图中实例的观测状态，不等于物体固有颜色或物理反照率。
+历史 AI 的 bright／dim 可兼容映射为亮／暗；medium、缺失或模糊描述保守记为未知，不会触发额外 API 调用。
+初步导出 Metadata 记录当前 PLY 的实际局部 XYZ；若仍是内部 Z-up，坐标转换后必须刷新 Metadata，不能只交换字段而不转换 PLY。
 
 ## 5. 交付与实现状态
 
@@ -138,10 +155,12 @@ final/
 └── row.mp4                      # 最终模型转台 + 逐轮真实结果
 ```
 
-本次为输出规范登记，不重建或批量改写历史资产。截至本规范登记时，当前 CLI 默认 SH3 已实现；
-**最终 PLY 的自动 Y-up 转换、上述实际 PLY 标准预览、新精简 Metadata schema 尚未接入当前 CLI**。
-当前 CLI 仍使用内部 Z-up 导出和旧检索 schema；不得把现有自动输出宣称为已完全满足本规范。
+当前主生成入口和 unlit 交付步骤均输出资产库 schema（内部标记 `asset_library_v1`）。
+默认 SH3、60 MB 上限、中文主体类别、空子类别、`source=gpt`、顶层 AI 亮暗标签均已实现；
+新实例正式 ID 留空，内部 ID 和原始信息保留在 raw。`bbox_size` 从当前实际 PLY 读取。
 
-在 `test/unlit-appearance` 实验分支，已提供单独的 `python -m projects.gwm_asset.unlit_delivery` 交付步骤，
-完成规范化 PLY、标准预览和新 Metadata。该步骤需在 `--appearance-mode unlit --keep-intermediates` 的生成后显式执行；
-主生成入口和默认固定光照方案不自动执行它。详见 [无光照实验说明](unlit_appearance_test.md)。
+主生成入口仍按内部 Z-up 导出；在 `test/unlit-appearance` 分支中，需在
+`--appearance-mode unlit --keep-intermediates` 生成后，显式执行
+`python -m projects.gwm_asset.unlit_delivery`，完成实际 PLY 的 Y-up 转换、标准预览并刷新尺寸。
+默认固定光照方案不自动执行该交付步骤。详见[无光照实验说明](unlit_appearance_test.md)。
+历史资产不自动批量重写；刷新旧版实验 Metadata 时可复用已有 AI 观测，缺少可靠亮暗标签则记为未知。

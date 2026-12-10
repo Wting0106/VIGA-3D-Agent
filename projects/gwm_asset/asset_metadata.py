@@ -4,10 +4,71 @@ import math
 import re
 from pathlib import Path, PurePosixPath
 
+import numpy as np
+
 from .data import save, sha256
 
 RAW_NAME = 'metadata_raw.json'
 METADATA_NAMES = {RAW_NAME, 'metadata.json'}
+
+LIBRARY_SCHEMA = 'asset_library_v1'
+LIBRARY_SCHEMAS = {LIBRARY_SCHEMA, 'asset_output_v1'}
+
+
+def ply_bbox_size(path):
+    """Measure final Gaussian center XYZ bounds, without infinite Gaussian support."""
+    with Path(path).open('rb') as stream:
+        header = b''
+        while not header.endswith(b'end_header\n'):
+            line = stream.readline()
+            if not line or len(header) + len(line) > 65536:
+                raise ValueError('Invalid PLY header for bounding-box measurement')
+            header += line
+    lines = header.decode('ascii').splitlines()
+    elements = [line for line in lines if line.startswith('element ')]
+    props = [line.split() for line in lines if line.startswith('property ')]
+    if ('format binary_little_endian 1.0' not in lines or len(elements) != 1
+            or not elements[0].startswith('element vertex ')
+            or any(len(prop) != 3 or prop[1] not in {'float', 'float32'} for prop in props)):
+        raise ValueError('Expected binary little-endian float32 vertex PLY')
+    names = [prop[2] for prop in props]
+    count = int(elements[0].split()[-1])
+    if count <= 0 or len(set(names)) != len(names) or not {'x', 'y', 'z'}.issubset(names):
+        raise ValueError('PLY lacks valid XYZ vertices')
+    if Path(path).stat().st_size != len(header) + count * len(names) * 4:
+        raise ValueError('PLY payload length differs from header')
+    values = np.memmap(path, dtype='<f4', offset=len(header), mode='r', shape=(count, len(names)))
+    xyz = values[:, [names.index(axis) for axis in 'xyz']]
+    size = xyz.max(0).astype(float) - xyz.min(0).astype(float)
+    if not np.isfinite(xyz).all() or np.any(size <= 0):
+        raise ValueError('PLY requires finite positive XYZ extents')
+    return [round(float(value), 6) for value in size]
+
+
+def library_brightness(raw):
+    """Use recorded AI observations, never filenames, category or pixel thresholds."""
+    gate = raw.get('quality', {}).get('input') or {}
+    value = gate.get('brightness')
+    if isinstance(value, str) and value in {'亮', '暗', '未知'}:
+        return value
+    # Compatibility for historical VLM labels; medium does not establish bright/dark.
+    observed = gate.get('retrieval_appearance') or {}
+    legacy = observed.get('brightness') or raw.get('appearance', {}).get('brightness')
+    return {'bright': '亮', 'dim': '暗', 'medium': '未知', '亮': '亮', '暗': '暗'}.get(legacy, '未知') if isinstance(legacy, str) else '未知'
+
+
+def library_category(raw):
+    gate = raw.get('quality', {}).get('input') or {}
+    value = gate.get('category_zh') or raw.get('category_zh')
+    if isinstance(value, str) and re.search(r'[\u4e00-\u9fff]', value):
+        return value.strip()
+    # Conservative compatibility mapping only; new reviews supply category_zh.
+    return {'traffic_cone': '锥桶', 'cone': '锥桶', 'retractable_bollard': '升降柱',
+            'lifting_bollard': '升降柱', 'bollard': '柱桩', 'traffic_barrel': '交通桶',
+            'wheeled_fire_extinguisher': '灭火器', 'fire_extinguisher': '灭火器',
+            'fire_cabinet': '消防箱', 'fire_box': '消防箱', 'parking_lock': '地锁',
+            'floor_lock': '地锁', 'barrier': '护栏', 'warning_triangle': '警示三角牌',
+            'warning_post': '警示柱', 'charging_pile': '充电桩'}.get(raw.get('category'), '未知类别')
 
 
 def metadata_path(run):
@@ -150,24 +211,25 @@ def retrieval_metadata(raw, final):
                                     not math.isfinite(confidence) or not 0 <= confidence <= 1):
         raise ValueError('Invalid category_confidence')
     track = raw.get('source', {}).get('track_id')
-    if raw.get('retrieval_schema') == 'asset_output_v1':
-        if not exported or raw.get('coordinates', {}).get('up') != '+Y':
+    if raw.get('retrieval_schema') in LIBRARY_SCHEMAS:
+        if raw.get('retrieval_schema') == 'asset_output_v1' and (not exported or raw.get('coordinates', {}).get('up') != '+Y'):
             raise ValueError('New delivery metadata requires measured final Y-up dimensions')
         appearance = retrieval_appearance(raw)
         category = raw.get('category') or 'unknown'
-        broad = {'traffic_cone': 'traffic_facility', 'lifting_bollard': 'traffic_facility',
-                 'retractable_bollard': 'traffic_facility', 'bollard': 'traffic_facility',
-                 'wheeled_fire_extinguisher': 'safety_equipment'}.get(category, category)
+        official_id = raw.get('library_asset_id', '')
+        if not isinstance(official_id, str):
+            raise ValueError('Library asset_id must be a string')
+        shape = _term(appearance.get('shape')) or ''
+        material = _term(appearance.get('material')) or ''
         return {
-            'asset_id': asset_id, 'category': broad, 'sub_category': category,
-            'bbox_size': [round(float(value), 6) for value in xyz],
+            'asset_id': official_id, 'category': library_category(raw), 'sub_category': '',
+            'brightness': library_brightness(raw),
+            'bbox_size': ply_bbox_size(final / path),
             'ground_anchor': 'bottom_face', 'default_yaw': 0.0,
-            'source': str(raw.get('source', {}).get('input_views', 'unknown')),
-            'quality': raw.get('status') if raw.get('status') in {'approved', 'rejected'} else 'unreviewed',
+            'source': 'gpt', 'quality': raw.get('library_quality') or '',
             'semantic_label': category, 'display_name': raw.get('display_name') or category,
-            'appearance': {'colors': appearance.get('colors') or ['unknown'],
-                           'shape': appearance.get('shape') or 'unknown',
-                           'material': appearance.get('material') or 'unknown',
+            'appearance': {'colors': appearance.get('colors') or [],
+                           'shape': shape, 'material': material,
                            'features': appearance.get('features') or []}}
     return {
         'asset_id': asset_id, 'track_id': str(track) if track is not None else None,
@@ -199,7 +261,7 @@ def refresh_metadata(run):
     run = Path(run).resolve()
     source = metadata_path(run)
     raw = json.loads(source.read_text())
-    if raw.get('status') not in {'human_review_pending', 'approved', 'rejected'}:
+    if raw.get('status') not in {'human_review_pending', 'approved', 'rejected', 'exported_unreviewed'}:
         raise ValueError('Only completed asset packages have retrieval metadata')
     index = write_metadata_pair(run / 'final', raw)
     if source.parent == run:
